@@ -67,6 +67,27 @@ describe("formatProxyError & errorMessage", () => {
     expect(msg).toContain("CBZ");
   });
 
+  test("explains comix.li (and mirrors) openresty 404 and app-root SPA shell clearly", () => {
+    const url = "https://comix.li/title/d1rr0-the-villainess-starts-from-scratch/12076516-chapter-28";
+    expect(isKnownGatedMangaHost(url)).toBe(true);
+    expect(isKnownGatedMangaHost("https://comix.st/title/abc")).toBe(true);
+    expect(isKnownGatedMangaHost("https://comix.ws/title/abc")).toBe(true);
+    expect(isKnownGatedMangaHost("https://comix.to/title/abc")).toBe(true);
+
+    const proxyMsg = formatProxyError(
+      404,
+      "",
+      "<html><head><title>404 Not Found</title></head><body><center>openresty</center></body></html>",
+      url,
+    );
+    expect(proxyMsg).toContain("comix.li");
+    expect(proxyMsg).toContain("Turnstile");
+    expect(proxyMsg).toContain("CBZ");
+
+    const spaHtml = `<html><body class="rpage-body"><div id="app-root"></div></body></html>`;
+    expect(() => parseChapter(spaHtml, url)).toThrow("Turnstile");
+  });
+
   test("explains Cloudflare bot-verification challenge on imhentai.xxx clearly", () => {
     const url = "https://imhentai.xxx/gallery/1796479/";
     const challengeHtml =

@@ -95,6 +95,9 @@ describe("diagnoseEmptyMangaPage", () => {
     expect(
       diagnoseEmptyMangaPage('<html><body><div id="app"></div></body></html>', "https://example.com/chapter/1"),
     ).toContain("client-side JavaScript app");
+    expect(
+      diagnoseEmptyMangaPage('<html><body><div id="app-root"></div></body></html>', "https://example.com/chapter/1"),
+    ).toContain("client-side JavaScript app");
   });
 });
 

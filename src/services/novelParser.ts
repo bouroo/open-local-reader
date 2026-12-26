@@ -49,7 +49,7 @@ export function proxyFetchUrl(url: string, referer?: string): string {
   return `/api/proxy?${params.toString()}`;
 }
 
-const SPA_GATED_HOSTS = ["mangafire.to"];
+const SPA_GATED_HOSTS = ["mangafire.to", "comix.li", "comix.st", "comix.ws", "comix.to"];
 const BOT_CHALLENGE_RE =
   /challenges\.cloudflare\.com\/turnstile|\/cdn-cgi\/challenge-platform|_cf_chl_opt|cf-turnstile|<title>\s*just a moment\.\.\.\s*<\/title>/i;
 const WAF_BLOCK_RE =
@@ -200,6 +200,11 @@ export function parseChapter(html: string, url: string): ParsedChapter {
     if (isBotChallengeHtml(html)) {
       throw new Error(
         `${hostname} returned a bot-verification challenge (e.g. Cloudflare "Just a moment..."), which Open Local Reader's proxy cannot bypass. Upload a CBZ/images or use another source.`,
+      );
+    }
+    if (isKnownGatedMangaHost(url)) {
+      throw new Error(
+        `${hostname} renders chapters dynamically in JavaScript and protects its API with token/anti-bot checks (e.g. Cloudflare Turnstile), so Open Local Reader cannot extract content from it automatically. Upload a CBZ/images instead, or use a static/ts_reader source.`,
       );
     }
     const imgCount = doc.querySelectorAll("img").length;

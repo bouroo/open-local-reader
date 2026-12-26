@@ -24,7 +24,7 @@ import { createTimeoutScope } from "@/utils/timeoutSignal";
 const IMAGE_EXT = /\.(jpe?g|png|webp|avif|gif)(\?|$)/i;
 const NOISE = /logo|icon|banner|avatar|thumb|load_error|sharethis/i;
 const THAI_RE = /[\u0E00-\u0E7F]/;
-const SPA_MOUNT_RE = /<div[^>]+id=["'](?:root|app|__next|__nuxt)["'][^>]*>\s*<\/div>/i;
+const SPA_MOUNT_RE = /<div[^>]+id=["'](?:root|app|app-root|__next|__nuxt)["'][^>]*>\s*<\/div>/i;
 const GALLERY_PATH_RE = /\/gallery\/\d+/i;
 
 export function diagnoseEmptyMangaPage(html: string, pageUrl: string): string {
