@@ -150,6 +150,39 @@ function imageDimensions(url: string): Promise<{ width: number; height: number }
   return promise;
 }
 
+const NATIVE_VISION_TYPES = /^image\/(png|jpeg|jpg)$/i;
+
+export function isNativeVisionImageType(type: string): boolean {
+  return NATIVE_VISION_TYPES.test(type);
+}
+
+async function toVisionBlob(blob: Blob): Promise<Blob> {
+  if (isNativeVisionImageType(blob.type)) return blob;
+  const url = URL.createObjectURL(blob);
+  try {
+    const { promise: loaded, resolve, reject } = Promise.withResolvers<HTMLImageElement>();
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Failed to decode image for vision request"));
+    img.src = url;
+    await loaded;
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas is unavailable");
+    ctx.drawImage(img, 0, 0);
+    const { promise: converted, resolve: resolveBlob, reject: rejectBlob } = Promise.withResolvers<Blob>();
+    canvas.toBlob((out) => {
+      if (out) resolveBlob(out);
+      else rejectBlob(new Error("Failed to convert image for vision request"));
+    }, "image/png");
+    return await converted;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function blobToDataUrl(blob: Blob): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   const reader = new FileReader();
@@ -168,7 +201,7 @@ export async function detectBubbles(
   title: string,
   signal?: AbortSignal,
 ): Promise<Bubble[]> {
-  const dataUrl = await blobToDataUrl(page.blob);
+  const dataUrl = await blobToDataUrl(await toVisionBlob(page.blob));
   const result = await chatJson<{ bubbles?: VlmBubble[] }>(
     p,
     [

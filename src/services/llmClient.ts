@@ -1,4 +1,5 @@
 import type { LlmError, Profile } from "@/types";
+import { localAddressSpace, localBlockedMessage } from "@/utils/localEndpoint";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -45,12 +46,17 @@ function contentToText(content: unknown): string {
 // Calls the endpoint directly; if the browser blocks the request (CORS,
 // mixed content, private network), retries through the same-origin relay
 // Cloudflare Function, which forwards the same headers and body upstream.
+type TargetAddressSpaceInit = RequestInit & { targetAddressSpace?: "local" | "loopback" };
+
 async function request(endpoint: string, path: string, init: RequestInit): Promise<Response> {
   const url = `${endpoint}${path}`;
+  const space = localAddressSpace(endpoint);
+  const directInit: TargetAddressSpaceInit = space ? { ...init, targetAddressSpace: space } : init;
   try {
-    return await fetch(url, init);
+    return await fetch(url, directInit);
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
+    if (space) throw { status: 0, message: localBlockedMessage(endpoint, space) } satisfies LlmError;
   }
 
   let res: Response;

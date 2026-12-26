@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fitText } from "./mangaPipeline";
+import { fitText, isNativeVisionImageType } from "./mangaPipeline";
 
 function fakeCtx(): CanvasRenderingContext2D {
   const ctx = {
@@ -11,6 +11,16 @@ function fakeCtx(): CanvasRenderingContext2D {
   };
   return ctx as unknown as CanvasRenderingContext2D;
 }
+
+describe("isNativeVisionImageType", () => {
+  test("accepts png and jpeg, rejects webp/avif/gif", () => {
+    expect(isNativeVisionImageType("image/png")).toBe(true);
+    expect(isNativeVisionImageType("image/jpeg")).toBe(true);
+    expect(isNativeVisionImageType("image/webp")).toBe(false);
+    expect(isNativeVisionImageType("image/avif")).toBe(false);
+    expect(isNativeVisionImageType("image/gif")).toBe(false);
+  });
+});
 
 describe("fitText", () => {
   test("wraps Thai text without spaces at character boundaries", () => {

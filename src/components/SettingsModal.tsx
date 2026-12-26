@@ -217,10 +217,10 @@ export default function SettingsModal({ onClose }: Props) {
               Keys are stored only in this browser and sent only to your Base URL.
             </p>
             <p className="mt-1 text-xs opacity-70">
-              The Base URL must be reachable from this page (HTTPS on the deployed site) and allow CORS.
-              Local servers may also need private-network access — LM Studio: enable CORS and private
-              network in Server settings; Ollama: set OLLAMA_ORIGINS=* and
-              OLLAMA_ALLOW_PRIVATE_NETWORK=1.
+              The Base URL must be reachable from this page and allow CORS. For local servers on
+              localhost/LAN, the browser will ask to allow Local network / Loopback network access —
+              accept it. Enable CORS on the server: LM Studio <code>lms server start --cors</code>;
+              Ollama <code>OLLAMA_ORIGINS=*</code>.
             </p>
           </section>
 
