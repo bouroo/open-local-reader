@@ -45,16 +45,15 @@ The browser calls your Base URL directly, so:
 
 ## Deployment
 
-Cloudflare Pages project `openlocalreader`:
+Cloudflare Pages project `openlocalreader`, linked to GitHub
+`bouroo/open-local-reader` (`main` branch). Pushes to `main` build and deploy automatically
+(`bun run build`, output `dist/`).
 
 - Production: https://openlocalreader.pages.dev
 - Custom domain: `openlocalreader.kawin.dev` — requires a proxied CNAME record
   `openlocalreader` → `openlocalreader.pages.dev` in the `kawin.dev` zone.
 
-```bash
-bun run build
-npx wrangler pages deploy dist --project-name openlocalreader --branch main
-```
+Manual deploy (not normally needed): `bun run build && npx wrangler pages deploy dist --project-name openlocalreader --branch main`.
 
 ## Project layout
 
