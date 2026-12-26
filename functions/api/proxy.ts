@@ -91,7 +91,7 @@ function isBlockedHost(hostname: string): boolean {
   return isPrivateIpv4(host);
 }
 
-function validateUrl(raw: string): { url: URL } | { error: string; status: number } {
+export function validateUrl(raw: string): { url: URL } | { error: string; status: number } {
   let parsed: URL;
   try {
     parsed = new URL(raw);

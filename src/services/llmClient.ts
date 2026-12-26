@@ -9,6 +9,8 @@ export type ContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } };
 
+const RELAY_PATH = "/api/llm";
+
 function networkError(endpoint: string): LlmError {
   return {
     status: 0,
@@ -40,16 +42,51 @@ function contentToText(content: unknown): string {
     .join("");
 }
 
-export async function fetchModels(p: Profile): Promise<string[]> {
-  const endpoint = p.baseUrl.replace(/\/+$/, "");
+// Calls the endpoint directly; if the browser blocks the request (CORS,
+// mixed content, private network), retries through the same-origin relay
+// Cloudflare Function, which forwards the same headers and body upstream.
+async function request(endpoint: string, path: string, init: RequestInit): Promise<Response> {
+  const url = `${endpoint}${path}`;
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+  }
+
   let res: Response;
   try {
-    res = await fetch(`${endpoint}/models`, {
-      headers: { authorization: `Bearer ${p.apiKey}` },
+    const headers = new Headers(init.headers);
+    headers.set("x-llm-target", url);
+    res = await fetch(RELAY_PATH, {
+      method: init.method ?? "GET",
+      headers,
+      body: init.body,
+      signal: init.signal,
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw networkError(endpoint);
   }
+
+  if (res.status === 403) {
+    const clone = res.clone();
+    let blocked = false;
+    try {
+      const body = (await clone.json()) as { error?: { message?: string } };
+      blocked = body.error?.message === "Host not allowed";
+    } catch {
+      // Upstream 403 with a non-record body; pass it through.
+    }
+    if (blocked) throw networkError(endpoint);
+  }
+  return res;
+}
+
+export async function fetchModels(p: Profile): Promise<string[]> {
+  const endpoint = p.baseUrl.replace(/\/+$/, "");
+  const res = await request(endpoint, "/models", {
+    headers: { authorization: `Bearer ${p.apiKey}` },
+  });
   if (!res.ok) throw await errorFromResponse(res);
   const body = (await res.json()) as { data?: { id?: string }[] };
   const ids = (body.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string");
@@ -62,25 +99,19 @@ export async function chatText(
   opts: { temperature?: number; signal?: AbortSignal } = {},
 ): Promise<string> {
   const endpoint = p.baseUrl.replace(/\/+$/, "");
-  let res: Response;
-  try {
-    res = await fetch(`${endpoint}/chat/completions`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${p.apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        model: p.textModel,
-        messages,
-        temperature: opts.temperature ?? 0.3,
-      }),
-      signal: opts.signal,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") throw err;
-    throw networkError(endpoint);
-  }
+  const res = await request(endpoint, "/chat/completions", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${p.apiKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: p.textModel,
+      messages,
+      temperature: opts.temperature ?? 0.3,
+    }),
+    signal: opts.signal,
+  });
   if (!res.ok) throw await errorFromResponse(res);
   const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
   return contentToText(body.choices?.[0]?.message?.content);
@@ -98,27 +129,21 @@ export async function chatJson<T>(
   opts: { signal?: AbortSignal } = {},
 ): Promise<T> {
   const endpoint = p.baseUrl.replace(/\/+$/, "");
-  const call = async (jsonMode: boolean): Promise<Response> => {
-    try {
-      return await fetch(`${endpoint}/chat/completions`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${p.apiKey}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          model: p.visionModel || p.textModel,
-          messages,
-          temperature: 0,
-          ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
-        }),
-        signal: opts.signal,
-      });
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") throw err;
-      throw networkError(endpoint);
-    }
-  };
+  const call = (jsonMode: boolean): Promise<Response> =>
+    request(endpoint, "/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${p.apiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: p.visionModel || p.textModel,
+        messages,
+        temperature: 0,
+        ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
+      }),
+      signal: opts.signal,
+    });
 
   let res = await call(true);
   if (res.status === 400) {
