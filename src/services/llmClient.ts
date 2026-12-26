@@ -22,8 +22,10 @@ function networkError(endpoint: string): LlmError {
 async function errorFromResponse(res: Response): Promise<LlmError> {
   let message = res.statusText;
   try {
-    const body = (await res.json()) as { error?: { message?: string } };
-    if (body.error?.message) message = body.error.message;
+    const body = (await res.json()) as { error?: string | { message?: string }; message?: string };
+    if (typeof body.error === "string") message = body.error;
+    else if (body.error?.message) message = body.error.message;
+    else if (typeof body.message === "string") message = body.message;
   } catch {
     // body was not JSON; keep statusText
   }
