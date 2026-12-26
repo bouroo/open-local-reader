@@ -299,6 +299,95 @@ function extractArticleGalleryImages(html: string, pageUrl: string): string[] {
     .map(([, u]) => u);
 }
 
+const MANGA_HUB_CDN_RE = /(?:^|\.)mghcdn\.com$/i;
+const SEQUENTIAL_FILE_RE = /^(.*\/)(\d+)\.(jpe?g|png|webp|avif|gif)(\?.*)?$/i;
+const MAX_PROBED_PAGES = 500;
+
+export interface SequentialTailSpec {
+  prefix: string;
+  start: number;
+  padWidth: number;
+  ext: string;
+  query: string;
+  maxPages: number;
+  highConfidence: boolean;
+}
+
+export function formatSequentialPageUrl(spec: SequentialTailSpec, pageNum: number): string {
+  const numStr = spec.padWidth > 0 ? String(pageNum).padStart(spec.padWidth, "0") : String(pageNum);
+  return `${spec.prefix}${numStr}.${spec.ext}${spec.query}`;
+}
+
+function isCompleteManifestHtml(html: string, pageUrl: string): boolean {
+  if (extractTsReaderImages(html, pageUrl).length > 0) return true;
+  if (extractImhentaiImages(html, pageUrl).length > 0) return true;
+  return false;
+}
+
+// Detects chapters whose initial SSR HTML only includes a truncated 1..N
+// sequential image preview (e.g. MangaHub network pages emit pages 1..6 with
+// `data-reader-page="0..5"` and `<p>6/6</p>` while pages 7..N exist on the CDN).
+export function extractSequentialTailSpec(
+  images: string[],
+  html: string,
+  pageUrl: string,
+): SequentialTailSpec | null {
+  if (images.length < 2) return null;
+  if (isCompleteManifestHtml(html, pageUrl)) return null;
+
+  let prefix = "";
+  let query = "";
+  let ext = "";
+  let padWidth = 0;
+  let host = "";
+  const nums: number[] = [];
+
+  for (let i = 0; i < images.length; i++) {
+    const m = images[i].match(SEQUENTIAL_FILE_RE);
+    if (!m) return null;
+    const [, p, rawNum, rawExt, rawQuery = ""] = m;
+    const n = Number(rawNum);
+    if (!Number.isInteger(n) || n <= 0) return null;
+    if (i === 0) {
+      prefix = p;
+      query = rawQuery;
+      padWidth = rawNum.length > 1 && rawNum.startsWith("0") ? rawNum.length : 0;
+      try {
+        host = new URL(images[i]).hostname;
+      } catch {
+        return null;
+      }
+    } else if (p !== prefix || rawQuery !== query) {
+      return null;
+    }
+    ext = rawExt.toLowerCase();
+    nums.push(n);
+  }
+
+  for (let i = 0; i < nums.length; i++) {
+    if (nums[i] !== i + 1) return null;
+  }
+
+  const count = nums.length;
+  const pageMarkerRe = new RegExp(`<p[^>]*>\\s*${count}\\s*/\\s*${count}\\s*</p>`, "i");
+  const highConfidence =
+    /data-reader-page=/i.test(html) ||
+    MANGA_HUB_CDN_RE.test(host) ||
+    pageMarkerRe.test(html);
+
+  if (!highConfidence && count > 12) return null;
+
+  return {
+    prefix,
+    start: count + 1,
+    padWidth,
+    ext,
+    query,
+    maxPages: MAX_PROBED_PAGES,
+    highConfidence,
+  };
+}
+
 export function isMangaHtml(html: string, pageUrl: string): boolean {
   const payload = parseTsReaderPayload(html);
   if (payload) {
@@ -311,8 +400,11 @@ export function isMangaHtml(html: string, pageUrl: string): boolean {
   if (extractArticleGalleryImages(html, pageUrl).length >= 2) {
     return true;
   }
-  if (GALLERY_PATH_RE.test(pageUrl) && extractImages(html, pageUrl).length >= 2) {
-    return true;
+  const images = extractImages(html, pageUrl);
+  if (images.length >= 2) {
+    if (GALLERY_PATH_RE.test(pageUrl)) return true;
+    const tail = extractSequentialTailSpec(images, html, pageUrl);
+    if (tail?.highConfidence) return true;
   }
   return false;
 }

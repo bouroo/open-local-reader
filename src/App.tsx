@@ -25,6 +25,8 @@ import {
   diagnoseEmptyMangaPage,
   extractImages,
   extractMangaNav,
+  extractSequentialTailSpec,
+  formatSequentialPageUrl,
   isMangaHtml,
   loadPageObjectUrl,
   loadProxyImage,
@@ -279,6 +281,48 @@ export default function App() {
         setManga(initial);
 
         const downloadConcurrency = settingsRef.current.lowMemoryMode ? 1 : 3;
+        let downloadFailed = 0;
+        let lastDownloadError: unknown = null;
+
+        const commitLoadedPage = (
+          index: number,
+          imageUrl: string,
+          objectUrl: string,
+          width: number,
+          height: number,
+          cachedPage: MangaPage | undefined,
+          totalHint: number,
+          statusText: string | null,
+        ) => {
+          activeObjectUrlsRef.current.push(objectUrl);
+          const isSameSource = cachedPage?.sourceUrl === imageUrl;
+          const page: MangaPage = {
+            id: `${url}#${index}`,
+            index,
+            sourceUrl: imageUrl,
+            imageUrl: objectUrl,
+            width,
+            height,
+            bubbles: isSameSource ? (cachedPage?.bubbles ?? []) : [],
+            status: isSameSource && cachedPage?.status === "done" ? "done" : "pending",
+          };
+          loaded[index] = page;
+          downloaded++;
+
+          const compact = loaded.filter((p): p is MangaPage => Boolean(p));
+          const done = compact.filter((p) => p.status === "done").length;
+          const failed = compact.filter((p) => p.status === "error").length;
+          const nextChapter: MangaChapter = {
+            ...initial,
+            pages: compact,
+            fetchedAt: Date.now(),
+          };
+          mangaRef.current = nextChapter;
+          setManga(nextChapter);
+          setMangaProgress({ downloaded, translated: done, failed, total: totalHint });
+          setLoading(statusText);
+        };
+
         await mapLimit(
           images,
           downloadConcurrency,
@@ -290,56 +334,153 @@ export default function App() {
             let width: number;
             let height: number;
 
-            const cachedBlob = await getImage(pageId);
-            if (cachedBlob && cachedPage && cachedPage.sourceUrl === imageUrl) {
-              objectUrl = URL.createObjectURL(cachedBlob);
-              width = cachedPage.width;
-              height = cachedPage.height;
-            } else {
-              const res = await loadProxyImage(imageUrl, url, signal);
-              objectUrl = res.url;
-              width = res.width;
-              height = res.height;
-              await putImage(pageId, res.blob);
+            try {
+              const cachedBlob = await getImage(pageId);
+              if (cachedBlob && cachedPage && cachedPage.sourceUrl === imageUrl) {
+                objectUrl = URL.createObjectURL(cachedBlob);
+                width = cachedPage.width;
+                height = cachedPage.height;
+              } else {
+                const res = await loadProxyImage(imageUrl, url, signal);
+                objectUrl = res.url;
+                width = res.width;
+                height = res.height;
+                await putImage(pageId, res.blob);
+              }
+            } catch (err) {
+              if (err instanceof DOMException && err.name === "AbortError") return;
+              if (signal?.aborted || runId !== runIdRef.current) return;
+              downloadFailed++;
+              lastDownloadError = err;
+              return;
             }
 
             if (runId !== runIdRef.current || signal?.aborted) {
               URL.revokeObjectURL(objectUrl);
               return;
             }
-            activeObjectUrlsRef.current.push(objectUrl);
-            const isSameSource = cachedPage?.sourceUrl === imageUrl;
-            const page: MangaPage = {
-              id: pageId,
+            const nextCount = downloaded + 1;
+            commitLoadedPage(
               index,
-              sourceUrl: imageUrl,
-              imageUrl: objectUrl,
+              imageUrl,
+              objectUrl,
               width,
               height,
-              bubbles: isSameSource ? (cachedPage?.bubbles ?? []) : [],
-              status: isSameSource && cachedPage?.status === "done" ? "done" : "pending",
-            };
-            loaded[index] = page;
-            downloaded++;
-
-            const compact = loaded.filter((p): p is MangaPage => Boolean(p));
-            const done = compact.filter((p) => p.status === "done").length;
-            const failed = compact.filter((p) => p.status === "error").length;
-            const nextChapter: MangaChapter = {
-              ...initial,
-              pages: compact,
-              fetchedAt: Date.now(),
-            };
-            mangaRef.current = nextChapter;
-            setManga(nextChapter);
-            setMangaProgress({ downloaded, translated: done, failed, total: images.length });
-            setLoading(downloaded < images.length ? `Downloading pages ${downloaded}/${images.length}…` : null);
+              cachedPage,
+              images.length,
+              nextCount < images.length ? `Downloading pages ${nextCount}/${images.length}…` : null,
+            );
           },
           signal,
         );
 
         if (runId !== runIdRef.current || signal?.aborted) return;
+
+        // Probe sequential tail pages when HTML only SSR'd a truncated 1..N preview
+        // (e.g. MangaHub network pages emit pages 1..6 while 7..N exist on CDN).
+        const tail = downloadFailed === 0 ? extractSequentialTailSpec(images, html, url) : null;
+        if (tail) {
+          let cursor = tail.start;
+          let confirmedMore = false;
+          let stopped = false;
+
+          // Restore contiguous cached tail pages first before hitting the network.
+          while (cursor <= tail.maxPages) {
+            if (runId !== runIdRef.current || signal?.aborted) return;
+            const idx = cursor - 1;
+            const candidateUrl = formatSequentialPageUrl(tail, cursor);
+            const pageId = `${url}#${idx}`;
+            const cachedPage = cached?.pages.find((p) => p.id === pageId);
+            if (!cachedPage || cachedPage.sourceUrl !== candidateUrl) break;
+            const cachedBlob = await getImage(pageId);
+            if (!cachedBlob) break;
+            if (runId !== runIdRef.current || signal?.aborted) return;
+            const objectUrl = URL.createObjectURL(cachedBlob);
+            commitLoadedPage(
+              idx,
+              candidateUrl,
+              objectUrl,
+              cachedPage.width,
+              cachedPage.height,
+              cachedPage,
+              idx + 1,
+              `Checking more pages… (${downloaded + 1} loaded)`,
+            );
+            confirmedMore = true;
+            cursor++;
+          }
+
+          while (!stopped && cursor <= tail.maxPages) {
+            if (runId !== runIdRef.current || signal?.aborted) return;
+            const step = confirmedMore ? downloadConcurrency : 1;
+            const batchNums: number[] = [];
+            for (let k = 0; k < step && cursor + k <= tail.maxPages; k++) {
+              batchNums.push(cursor + k);
+            }
+
+            const settled = await Promise.allSettled(
+              batchNums.map(async (pageNum) => {
+                const candidateUrl = formatSequentialPageUrl(tail, pageNum);
+                const res = await loadProxyImage(candidateUrl, url, signal);
+                return { pageNum, candidateUrl, res };
+              }),
+            );
+
+            for (let i = 0; i < settled.length; i++) {
+              const outcome = settled[i];
+              if (outcome.status === "fulfilled") {
+                const { pageNum, candidateUrl, res } = outcome.value;
+                if (stopped || runId !== runIdRef.current || signal?.aborted) {
+                  URL.revokeObjectURL(res.url);
+                  continue;
+                }
+                const idx = pageNum - 1;
+                const pageId = `${url}#${idx}`;
+                await putImage(pageId, res.blob);
+                if (runId !== runIdRef.current || signal?.aborted) {
+                  URL.revokeObjectURL(res.url);
+                  return;
+                }
+                const cachedPage = cached?.pages.find((p) => p.id === pageId);
+                commitLoadedPage(
+                  idx,
+                  candidateUrl,
+                  res.url,
+                  res.width,
+                  res.height,
+                  cachedPage,
+                  idx + 1,
+                  `Checking more pages… (${downloaded + 1} loaded)`,
+                );
+                confirmedMore = true;
+                cursor = pageNum + 1;
+              } else {
+                const reason: unknown = outcome.reason;
+                if (reason instanceof DOMException && reason.name === "AbortError") {
+                  for (let j = i + 1; j < settled.length; j++) {
+                    const later = settled[j];
+                    if (later.status === "fulfilled") URL.revokeObjectURL(later.value.res.url);
+                  }
+                  return;
+                }
+                stopped = true;
+              }
+            }
+          }
+          if (runId === runIdRef.current) setLoading(null);
+        }
+
+        if (runId !== runIdRef.current || signal?.aborted) return;
         const ordered = loaded.filter((p): p is MangaPage => Boolean(p));
+        if (ordered.length === 0) {
+          throw lastDownloadError ?? new Error("Failed to load chapter images.");
+        }
+        const doneCount = ordered.filter((p) => p.status === "done").length;
+        const errCount = ordered.filter((p) => p.status === "error").length;
+        setMangaProgress({ downloaded: ordered.length, translated: doneCount, failed: errCount, total: ordered.length });
+        if (downloadFailed > 0) {
+          setError(`Loaded ${ordered.length}/${images.length} pages (${downloadFailed} failed to download).`);
+        }
         const pendingIds = ordered.filter((p) => p.status !== "done").map((p) => p.id);
         await putManga({
           ...initial,

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { extractImages } from "./mangaPipeline";
+import {
+  extractImages,
+  extractSequentialTailSpec,
+  formatSequentialPageUrl,
+  isMangaHtml,
+} from "./mangaPipeline";
 
 const win = new Window();
 Object.defineProperty(globalThis, "DOMParser", {
@@ -135,5 +140,65 @@ describe("extractImages", () => {
       "https://cdn.imagedeliveries.com/4431428/thumbnails/2.webp",
       "https://cdn.imagedeliveries.com/4431428/thumbnails/10.webp",
     ]);
+  });
+});
+
+describe("extractSequentialTailSpec & formatSequentialPageUrl", () => {
+  test("detects MangaHub-style 6-page truncated SSR preview and sets highConfidence", () => {
+    const pageUrl = "https://mangahub.io/chapter/the-villainess-starts-from-scratch/chapter-27";
+    const imgs = [1, 2, 3, 4, 5, 6]
+      .map(
+        (n) =>
+          `<img src="https://imgx.mghcdn.com/the-villainess-starts-from-scratch/27/${n}.jpg" data-reader-page="${n - 1}"/><p class="_3w1ww">${n}/6</p>`,
+      )
+      .join("");
+    const html = `<html><body><div id="mangareader">${imgs}</div></body></html>`;
+    const urls = extractImages(html, pageUrl);
+    expect(urls.length).toBe(6);
+    expect(isMangaHtml(html, pageUrl)).toBe(true);
+
+    const spec = extractSequentialTailSpec(urls, html, pageUrl);
+    expect(spec).not.toBeNull();
+    expect(spec?.start).toBe(7);
+    expect(spec?.padWidth).toBe(0);
+    expect(spec?.ext).toBe("jpg");
+    expect(spec?.highConfidence).toBe(true);
+    expect(formatSequentialPageUrl(spec!, 7)).toBe(
+      "https://imgx.mghcdn.com/the-villainess-starts-from-scratch/27/7.jpg",
+    );
+  });
+
+  test("preserves zero-padding for short generic sequential previews", () => {
+    const urls = [
+      "https://cdn.example.com/ch1/01.png",
+      "https://cdn.example.com/ch1/02.png",
+      "https://cdn.example.com/ch1/03.png",
+    ];
+    const spec = extractSequentialTailSpec(urls, "<html><body></body></html>", "https://example.com/ch1");
+    expect(spec).not.toBeNull();
+    expect(spec?.padWidth).toBe(2);
+    expect(spec?.highConfidence).toBe(false);
+    expect(formatSequentialPageUrl(spec!, 4)).toBe("https://cdn.example.com/ch1/04.png");
+  });
+
+  test("skips probing when ts_reader.run already supplies a complete manifest", () => {
+    const urls = [
+      "https://cdn.example.com/ch1/1.jpg",
+      "https://cdn.example.com/ch1/2.jpg",
+    ];
+    const payload = JSON.stringify({ sources: [{ source: "s1", images: urls }] });
+    const html = `<script>ts_reader.run(${payload});</script>`;
+    expect(extractSequentialTailSpec(urls, html, "https://example.com/ch1")).toBeNull();
+  });
+
+  test("rejects gaps, mixed prefixes, and large generic lists", () => {
+    const gapped = ["https://cdn.example.com/ch1/1.jpg", "https://cdn.example.com/ch1/3.jpg"];
+    expect(extractSequentialTailSpec(gapped, "<html></html>", "https://example.com/ch1")).toBeNull();
+
+    const mixed = ["https://cdn.example.com/a/1.jpg", "https://cdn.example.com/b/2.jpg"];
+    expect(extractSequentialTailSpec(mixed, "<html></html>", "https://example.com/ch1")).toBeNull();
+
+    const many = Array.from({ length: 15 }, (_, i) => `https://cdn.example.com/ch1/${i + 1}.jpg`);
+    expect(extractSequentialTailSpec(many, "<html></html>", "https://example.com/ch1")).toBeNull();
   });
 });
