@@ -1,0 +1,47 @@
+{
+  "name": "open-local-reader",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "dev": "concurrently -k -n vite,pages \"bun run dev:vite\" \"bun run dev:pages\"",
+    "dev:vite": "vite --port 5173",
+    "dev:pages": "bun run scripts/dev-pages.ts",
+    "build": "tsc -b && vite build",
+    "check": "tsc -b && eslint .",
+    "lint": "eslint .",
+    "test": "bun test",
+    "preview": "wrangler pages dev dist"
+  },
+  "dependencies": {
+    "@fontsource/comic-neue": "6.0.0",
+    "@fontsource/kanit": "6.0.0",
+    "@fontsource/sarabun": "6.0.0",
+    "@mozilla/readability": "0.6.0",
+    "fflate": "0.8.4",
+    "idb": "8.0.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@eslint/js": "^9.0.0",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/bun": "^1.5.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "concurrently": "^10.1.0",
+    "eslint": "^9.0.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.4.0",
+    "globals": "^17.15.1",
+    "happy-dom": "^20.0.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.77.0",
+    "vite": "8.4.6",
+    "wrangler": "^4.177.0"
+  }
+}

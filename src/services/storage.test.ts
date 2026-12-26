@@ -1,0 +1,66 @@
+import { describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import {
+  DEFAULT_SETTINGS,
+  loadGlossary,
+  loadRecentUrls,
+  loadSettings,
+  pushRecentUrl,
+  saveGlossary,
+  saveSettings,
+} from "./storage";
+
+const win = new Window();
+Object.defineProperty(globalThis, "localStorage", {
+  value: win.localStorage,
+  configurable: true,
+  writable: true,
+});
+
+describe("storage localStorage round-trips", () => {
+  test("settings survive save/load", () => {
+    const s = {
+      ...DEFAULT_SETTINGS,
+      activeProfileId: "p1",
+      profiles: [
+        {
+          id: "p1",
+          name: "Test",
+          baseUrl: "https://api.openai.com/v1",
+          apiKey: "sk-test",
+          textModel: "gpt-4o-mini",
+          visionModel: "gpt-4o",
+        },
+      ],
+      targetLanguage: "en" as const,
+      fontSize: 20,
+    };
+    saveSettings(s);
+    expect(loadSettings()).toEqual(s);
+  });
+
+  test("invalid settings JSON falls back to defaults", () => {
+    localStorage.setItem("olt.settings", "{not json");
+    expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  test("glossary round-trips per series", () => {
+    saveGlossary({
+      seriesKey: "example.com/book",
+      entries: [{ source: "アリス", target: "Alice" }],
+    });
+    expect(loadGlossary("example.com/book").entries).toEqual([
+      { source: "アリス", target: "Alice" },
+    ]);
+    expect(loadGlossary("example.com/other").entries).toEqual([]);
+  });
+
+  test("recent urls dedupe and cap", () => {
+    localStorage.removeItem("olt.recent");
+    for (let i = 0; i < 60; i++) pushRecentUrl(`https://example.com/${i}`);
+    pushRecentUrl("https://example.com/10");
+    const recent = loadRecentUrls();
+    expect(recent.length).toBe(50);
+    expect(recent[0]).toBe("https://example.com/10");
+  });
+});

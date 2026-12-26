@@ -1,0 +1,53 @@
+import { describe, expect, test } from "bun:test";
+import { onRequestGet } from "./proxy";
+
+async function statusFor(url: string): Promise<number> {
+  const request = new Request(`https://example.test/api/proxy?url=${encodeURIComponent(url)}`);
+  const ctx = { request } as unknown as Parameters<typeof onRequestGet>[0];
+  const res = await onRequestGet(ctx);
+  return res.status;
+}
+
+describe("proxy SSRF guard", () => {
+  const blocked = [
+    "http://127.0.0.1/",
+    "http://localhost/",
+    "http://10.0.0.1/",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://172.16.0.1/",
+    "http://192.168.1.1/",
+    "http://100.64.0.1/",
+    "http://198.18.0.1/",
+    "http://0.0.0.0/",
+    "http://[::1]/",
+    "http://[::]/",
+    "http://[fe80::1]/",
+    "http://[fc00::1]/",
+    "http://[fd12::1]/",
+    "http://[ff02::1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://[::ffff:7f00:1]/",
+    "http://[::ffff:169.254.169.254]/",
+    "http://[::ffff:10.0.0.1]/",
+    "http://[::ffff:7f00:2]/",
+    "http://[::ffff:0:0]/",
+    "http://[64:ff9b::7f00:1]/",
+  ];
+
+  for (const url of blocked) {
+    test(`blocks ${url}`, async () => {
+      expect(await statusFor(url)).toBe(403);
+    });
+  }
+
+  test("rejects non-http protocols", async () => {
+    expect(await statusFor("file:///etc/passwd")).toBe(400);
+    expect(await statusFor("ftp://example.com/x")).toBe(400);
+  });
+
+  test("missing url is 400", async () => {
+    const request = new Request("https://example.test/api/proxy");
+    const res = await onRequestGet({ request } as unknown as Parameters<typeof onRequestGet>[0]);
+    expect(res.status).toBe(400);
+  });
+});
