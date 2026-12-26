@@ -53,4 +53,44 @@ describe("extractImages", () => {
       "https://example.com/uploads/001.jpg",
     ]);
   });
+
+  test("extracts all full-res pages from imhentai g_th parseJSON instead of preview thumbnails", () => {
+    const html = `<html><body>
+      <input type="hidden" id="load_dir" value="028">
+      <input type="hidden" id="load_id" value="abc123">
+      <input type="hidden" id="load_pages" value="4">
+      <img data-src="https://m1.imhentai.xxx/028/other/cover.jpg">
+      <div class="left_cover"><img data-src="https://m7.imhentai.xxx/028/abc123/cover.jpg"></div>
+      <div id="append_thumbs">
+        <img data-src="https://m7.imhentai.xxx/028/abc123/1t.jpg">
+        <img data-src="https://m7.imhentai.xxx/028/abc123/2t.png">
+      </div>
+      <script>
+        var g_th = $.parseJSON('{"10":"w,1000,1500","2":"p,1000,1500","1":"j,1000,1500","3":"a,1000,1500"}');
+      </script>
+    </body></html>`;
+    const urls = extractImages(html, "https://imhentai.xxx/gallery/1796479/");
+    expect(urls).toEqual([
+      "https://m7.imhentai.xxx/028/abc123/1.jpg",
+      "https://m7.imhentai.xxx/028/abc123/2.png",
+      "https://m7.imhentai.xxx/028/abc123/3.avif",
+      "https://m7.imhentai.xxx/028/abc123/10.webp",
+    ]);
+  });
+
+  test("rebuilds full gallery page list from #load_pages when g_th is missing", () => {
+    const html = `<html><body>
+      <input type="hidden" id="load_dir" value="028">
+      <input type="hidden" id="load_id" value="xyz789">
+      <input type="hidden" id="load_pages" value="3">
+      <div id="append_thumbs">
+        <img data-src="https://m7.imhentai.xxx/028/xyz789/1t.webp">
+      </div>
+    </body></html>`;
+    expect(extractImages(html, "https://imhentai.xxx/gallery/1796479/")).toEqual([
+      "https://m7.imhentai.xxx/028/xyz789/1.webp",
+      "https://m7.imhentai.xxx/028/xyz789/2.webp",
+      "https://m7.imhentai.xxx/028/xyz789/3.webp",
+    ]);
+  });
 });

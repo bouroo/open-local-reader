@@ -93,11 +93,139 @@ function extractTsReaderImages(html: string, pageUrl: string): string[] {
   return urls;
 }
 
+const GALLERY_EXT_MAP: Record<string, string> = {
+  j: "jpg",
+  p: "png",
+  g: "gif",
+  w: "webp",
+  a: "avif",
+};
+
+const PARSE_JSON_RE = /\$\.parseJSON\(\s*(['"])([\s\S]*?)\1\s*\)/g;
+const GALLERY_THUMB_FILE_RE = /\/(?:cover|\d+t?)\.(jpe?g|png|webp|avif|gif)(?:\?|$)/i;
+const GALLERY_META_VAL_RE = /^([jpgwa])(?:,\d+,\d+)?$/i;
+
+function unescapeJsString(raw: string, quote: string): string {
+  if (quote === "'") return raw.replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+  return raw.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+}
+
+function parseGalleryMap(html: string): Record<string, string> | null {
+  for (const match of html.matchAll(PARSE_JSON_RE)) {
+    const quote = match[1];
+    const body = unescapeJsString(match[2], quote);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    if (entries.length === 0) continue;
+    const valid = entries.every(
+      ([k, v]) => /^\d+$/.test(k) && typeof v === "string" && GALLERY_META_VAL_RE.test(v.trim()),
+    );
+    if (valid) {
+      return Object.fromEntries(entries.map(([k, v]) => [k, String(v).trim()]));
+    }
+  }
+  return null;
+}
+
+function findGalleryBaseUrl(html: string, pageUrl: string): { base: string; fallbackExt: string } | null {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const loadDir = doc.querySelector("#load_dir")?.getAttribute("value")?.trim() || "";
+  const loadId = doc.querySelector("#load_id")?.getAttribute("value")?.trim() || "";
+  const expectedSegment = loadDir && loadId ? `/${loadDir}/${loadId}/` : "";
+
+  const candidates = Array.from(
+    doc.querySelectorAll(
+      ".left_cover img, #append_thumbs img, .gthumb img, .gallery_thumb img, img[data-src], img[src]",
+    ),
+  );
+
+  const normalizeCandidate = (img: Element): { abs: string; base: string; ext: string } | null => {
+    const raw =
+      img.getAttribute("data-src") ||
+      img.getAttribute("data-lazy-src") ||
+      img.getAttribute("src") ||
+      "";
+    if (!raw || /logo|icon|banner|avatar/i.test(raw)) return null;
+    const extMatch = raw.match(GALLERY_THUMB_FILE_RE);
+    if (!extMatch) return null;
+    try {
+      const parsed = new URL(raw, pageUrl);
+      const abs = parsed.toString();
+      const pathname = parsed.pathname;
+      const lastSlash = pathname.lastIndexOf("/");
+      if (lastSlash < 0) return null;
+      const base = `${parsed.origin}${pathname.slice(0, lastSlash + 1)}`;
+      return { abs, base, ext: extMatch[1].toLowerCase() === "jpeg" ? "jpg" : extMatch[1].toLowerCase() };
+    } catch {
+      return null;
+    }
+  };
+
+  let firstMatch: { base: string; fallbackExt: string } | null = null;
+  for (const img of candidates) {
+    const info = normalizeCandidate(img);
+    if (!info) continue;
+    if (expectedSegment && info.base.includes(expectedSegment)) {
+      return { base: info.base, fallbackExt: info.ext };
+    }
+    if (!firstMatch) {
+      firstMatch = { base: info.base, fallbackExt: info.ext };
+    }
+  }
+  return firstMatch;
+}
+
+// Extracts full-resolution page URLs from imhentai-family galleries (which store
+// the complete page map in inline `$.parseJSON(...)` while the initial HTML DOM
+// only renders a subset of low-res preview thumbnails like `1t.jpg`, `cover.jpg`).
+function extractImhentaiImages(html: string, pageUrl: string): string[] {
+  const galleryMap = parseGalleryMap(html);
+  const baseInfo = findGalleryBaseUrl(html, pageUrl);
+  if (!baseInfo) return [];
+
+  if (galleryMap) {
+    const pages = Object.keys(galleryMap)
+      .map((k) => Number(k))
+      .filter((n) => Number.isInteger(n) && n > 0)
+      .sort((a, b) => a - b);
+    const urls: string[] = [];
+    for (const num of pages) {
+      const code = galleryMap[String(num)]?.split(",")[0]?.toLowerCase() ?? "j";
+      const ext = GALLERY_EXT_MAP[code] ?? baseInfo.fallbackExt ?? "jpg";
+      urls.push(`${baseInfo.base}${num}.${ext}`);
+    }
+    if (urls.length > 0) return urls;
+  }
+
+  // Fallback if inline page map is absent: rebuild full sequence from #load_pages.
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const countRaw = doc.querySelector("#load_pages")?.getAttribute("value") ?? "";
+  const count = Number(countRaw);
+  const hasLoadIdentity = Boolean(
+    doc.querySelector("#load_dir")?.getAttribute("value") &&
+      doc.querySelector("#load_id")?.getAttribute("value"),
+  );
+  if (hasLoadIdentity && Number.isInteger(count) && count >= 1 && count <= 2000) {
+    return Array.from({ length: count }, (_, i) => `${baseInfo.base}${i + 1}.${baseInfo.fallbackExt || "jpg"}`);
+  }
+
+  return [];
+}
+
 export function isMangaHtml(html: string, pageUrl: string): boolean {
   const payload = parseTsReaderPayload(html);
   if (payload) {
     if (payload.is_novel === true) return false;
     if (extractTsReaderImages(html, pageUrl).length > 0) return true;
+  }
+  if (extractImhentaiImages(html, pageUrl).length > 0) {
+    return true;
   }
   if (GALLERY_PATH_RE.test(pageUrl) && extractImages(html, pageUrl).length >= 2) {
     return true;
@@ -108,8 +236,11 @@ export function isMangaHtml(html: string, pageUrl: string): boolean {
 export function mangaSeriesKey(url: string): string {
   try {
     const parsed = new URL(url);
-    const cleaned = parsed.pathname
-      .replace(/\/+$/, "")
+    const trimmed = parsed.pathname.replace(/\/+$/, "");
+    if (GALLERY_PATH_RE.test(trimmed)) {
+      return parsed.hostname + trimmed;
+    }
+    const cleaned = trimmed
       .replace(/[-/_](?:chapter|ch|ep|episode)[-_]?\d+(?:[.-]\d+)?$/i, "")
       .replace(/\/\d+(?:[.-]\d+)?$/, "");
     return parsed.hostname + (cleaned || "/");
@@ -158,6 +289,8 @@ export function extractMangaNav(html: string, pageUrl: string): { prevUrl?: stri
 export function extractImages(html: string, pageUrl: string): string[] {
   const tsReaderUrls = extractTsReaderImages(html, pageUrl);
   if (tsReaderUrls.length > 0) return tsReaderUrls;
+  const imhentaiUrls = extractImhentaiImages(html, pageUrl);
+  if (imhentaiUrls.length > 0) return imhentaiUrls;
   const doc = new DOMParser().parseFromString(html, "text/html");
   const urls: string[] = [];
   for (const img of Array.from(doc.querySelectorAll("img"))) {
