@@ -1,5 +1,16 @@
 import { unzipSync } from "fflate";
-import type { Bubble, MangaPage, Profile, GlossaryEntry, SourceLanguage, TargetLanguage, LlmError } from "@/types";
+import type {
+  Bubble,
+  BubbleBgMode,
+  BubbleShape,
+  GlossaryEntry,
+  LlmError,
+  MangaPage,
+  OverlayStyle,
+  Profile,
+  SourceLanguage,
+  TargetLanguage,
+} from "@/types";
 import { chatJson } from "@/services/llmClient";
 import {
   MANGA_SYSTEM_PROMPT,
@@ -11,53 +22,93 @@ import { proxyFetchUrl } from "@/services/novelParser";
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|avif|gif)(\?|$)/i;
 const NOISE = /logo|icon|banner|avatar|thumb/i;
+const THAI_RE = /[\u0E00-\u0E7F]/;
 
-function extractTsReaderImages(html: string): string[] {
+interface TsReaderPayload {
+  defaultSource?: unknown;
+  is_novel?: unknown;
+  prevUrl?: unknown;
+  nextUrl?: unknown;
+  sources?: unknown;
+}
+
+function parseTsReaderPayload(html: string): TsReaderPayload | null {
   const match = html.match(/ts_reader\.run\(\s*(\{[\s\S]*?\})\s*\)/);
-  if (!match) return [];
-  let payload: unknown;
+  if (!match) return null;
   try {
-    payload = JSON.parse(match[1]);
+    const parsed: unknown = JSON.parse(match[1]);
+    return parsed && typeof parsed === "object" ? (parsed as TsReaderPayload) : null;
   } catch {
-    return [];
+    return null;
   }
-  if (!payload || typeof payload !== "object" || !("sources" in payload)) return [];
-  const sources = payload.sources;
-  if (!Array.isArray(sources)) return [];
-  const urls: string[] = [];
-  for (const source of sources) {
-    if (!source || typeof source !== "object" || !("images" in source)) continue;
-    const images = source.images;
-    if (!Array.isArray(images)) continue;
-    for (const image of images) {
-      if (typeof image === "string" && IMAGE_EXT.test(image) && !urls.includes(image)) urls.push(image);
+}
+
+function extractTsReaderImages(html: string, pageUrl: string): string[] {
+  const payload = parseTsReaderPayload(html);
+  if (!payload || !Array.isArray(payload.sources)) return [];
+  const sources = payload.sources as Array<{ source?: unknown; images?: unknown }>;
+  const ordered = [...sources];
+  if (typeof payload.defaultSource === "string") {
+    const preferred = ordered.findIndex((s) => s && s.source === payload.defaultSource);
+    if (preferred > 0) {
+      const [item] = ordered.splice(preferred, 1);
+      ordered.unshift(item);
     }
   }
+  const urls: string[] = [];
+  for (const source of ordered) {
+    if (!source || typeof source !== "object" || !Array.isArray(source.images)) continue;
+    for (const image of source.images) {
+      if (typeof image !== "string" || !IMAGE_EXT.test(image)) continue;
+      try {
+        const abs = new URL(image, pageUrl).toString();
+        if (!urls.includes(abs)) urls.push(abs);
+      } catch {
+        // ignore malformed image URL
+      }
+    }
+    if (urls.length > 0) break;
+  }
   return urls;
+}
+
+export function isMangaHtml(html: string, pageUrl: string): boolean {
+  const payload = parseTsReaderPayload(html);
+  if (!payload) return false;
+  if (payload.is_novel === true) return false;
+  return extractTsReaderImages(html, pageUrl).length > 0;
+}
+
+export function mangaSeriesKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const cleaned = parsed.pathname
+      .replace(/\/+$/, "")
+      .replace(/[-/_](?:chapter|ch|ep|episode)[-_]?\d+(?:[.-]\d+)?$/i, "")
+      .replace(/\/\d+(?:[.-]\d+)?$/, "");
+    return parsed.hostname + (cleaned || "/");
+  } catch {
+    return url;
+  }
 }
 
 const NAV_NEXT = /^(next|next chapter|下一章|次の話|次へ|→|»|>>?)$/;
 const NAV_PREV = /^(prev|previous|previous chapter|上一章|前の話|前へ|<<|←)$/;
 
 export function extractMangaNav(html: string, pageUrl: string): { prevUrl?: string; nextUrl?: string } {
-  const match = html.match(/ts_reader\.run\(\s*(\{[\s\S]*?\})\s*\)/);
-  if (match) {
-    try {
-      const payload = JSON.parse(match[1]) as { prevUrl?: unknown; nextUrl?: unknown };
-      const resolve = (value: unknown): string | undefined => {
-        if (typeof value !== "string" || !value) return undefined;
-        try {
-          return new URL(value, pageUrl).toString();
-        } catch {
-          return undefined;
-        }
-      };
-      const prevUrl = resolve(payload.prevUrl);
-      const nextUrl = resolve(payload.nextUrl);
-      if (prevUrl || nextUrl) return { prevUrl, nextUrl };
-    } catch {
-      // fall through to anchor scan
-    }
+  const payload = parseTsReaderPayload(html);
+  if (payload) {
+    const resolve = (value: unknown): string | undefined => {
+      if (typeof value !== "string" || !value) return undefined;
+      try {
+        return new URL(value, pageUrl).toString();
+      } catch {
+        return undefined;
+      }
+    };
+    const prevUrl = resolve(payload.prevUrl);
+    const nextUrl = resolve(payload.nextUrl);
+    if (prevUrl || nextUrl) return { prevUrl, nextUrl };
   }
 
   const doc = new DOMParser().parseFromString(html, "text/html");
@@ -79,7 +130,7 @@ export function extractMangaNav(html: string, pageUrl: string): { prevUrl?: stri
 }
 
 export function extractImages(html: string, pageUrl: string): string[] {
-  const tsReaderUrls = extractTsReaderImages(html);
+  const tsReaderUrls = extractTsReaderImages(html, pageUrl);
   if (tsReaderUrls.length > 0) return tsReaderUrls;
   const doc = new DOMParser().parseFromString(html, "text/html");
   const urls: string[] = [];
@@ -122,11 +173,10 @@ export async function unzipCbz(file: File): Promise<File[]> {
 
 export async function loadPageObjectUrl(
   src: string,
-  referer?: string,
 ): Promise<{ blob: Blob; url: string; width: number; height: number }> {
-  const res = await fetch(src, referer ? { headers: { referer } } : {});
+  const res = await fetch(src);
   if (!res.ok) {
-    throw { status: res.status, message: res.statusText || "Failed to fetch image" } satisfies LlmError;
+    throw { status: res.status, message: res.statusText || `HTTP ${res.status}` } satisfies LlmError;
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -138,7 +188,7 @@ export async function loadProxyImage(
   imageUrl: string,
   pageUrl: string,
 ): Promise<{ blob: Blob; url: string; width: number; height: number }> {
-  return loadPageObjectUrl(proxyFetchUrl(imageUrl, pageUrl), pageUrl);
+  return loadPageObjectUrl(proxyFetchUrl(imageUrl, pageUrl));
 }
 
 function imageDimensions(url: string): Promise<{ width: number; height: number }> {
@@ -156,8 +206,24 @@ export function isNativeVisionImageType(type: string): boolean {
   return NATIVE_VISION_TYPES.test(type);
 }
 
-async function toVisionBlob(blob: Blob): Promise<Blob> {
-  if (isNativeVisionImageType(blob.type)) return blob;
+const LARGE_PNG_BYTES = 1_200_000;
+
+// Converts WebP/AVIF/GIF/untyped blobs (and oversized images) to crisp JPEG
+// so vision payloads are 5-7x smaller than lossless PNG and avoid 413/timeouts.
+async function toVisionBlob(
+  blob: Blob,
+  dims?: { width: number; height: number },
+  maxDimension = 1600,
+): Promise<Blob> {
+  const isNative = isNativeVisionImageType(blob.type);
+  const needsResize =
+    maxDimension > 0 && dims !== undefined && Math.max(dims.width, dims.height) > maxDimension;
+  const isHeavyPng = /^image\/png$/i.test(blob.type) && blob.size > LARGE_PNG_BYTES;
+
+  if (isNative && !needsResize && !isHeavyPng) {
+    return blob;
+  }
+
   const url = URL.createObjectURL(blob);
   try {
     const { promise: loaded, resolve, reject } = Promise.withResolvers<HTMLImageElement>();
@@ -166,17 +232,36 @@ async function toVisionBlob(blob: Blob): Promise<Blob> {
     img.onerror = () => reject(new Error("Failed to decode image for vision request"));
     img.src = url;
     await loaded;
+
+    let targetW = img.naturalWidth;
+    let targetH = img.naturalHeight;
+    if (maxDimension > 0 && Math.max(targetW, targetH) > maxDimension) {
+      const scale = maxDimension / Math.max(targetW, targetH);
+      targetW = Math.max(1, Math.round(targetW * scale));
+      targetH = Math.max(1, Math.round(targetH * scale));
+    }
+
     const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
+    canvas.width = targetW;
+    canvas.height = targetH;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas is unavailable");
-    ctx.drawImage(img, 0, 0);
+    // Fill white before drawing so transparent WebP/PNG assets never turn black in JPEG.
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
     const { promise: converted, resolve: resolveBlob, reject: rejectBlob } = Promise.withResolvers<Blob>();
-    canvas.toBlob((out) => {
-      if (out) resolveBlob(out);
-      else rejectBlob(new Error("Failed to convert image for vision request"));
-    }, "image/png");
+    canvas.toBlob(
+      (out) => {
+        if (out) resolveBlob(out);
+        else rejectBlob(new Error("Failed to encode image for vision request"));
+      },
+      "image/jpeg",
+      0.86,
+    );
     return await converted;
   } finally {
     URL.revokeObjectURL(url);
@@ -200,8 +285,10 @@ export async function detectBubbles(
   glossary: GlossaryEntry[],
   title: string,
   signal?: AbortSignal,
+  maxDimension = 1600,
 ): Promise<Bubble[]> {
-  const dataUrl = await blobToDataUrl(await toVisionBlob(page.blob));
+  const prepared = await toVisionBlob(page.blob, { width: page.width, height: page.height }, maxDimension);
+  const dataUrl = await blobToDataUrl(prepared);
   const result = await chatJson<{ bubbles?: VlmBubble[] }>(
     p,
     [
@@ -216,42 +303,212 @@ export async function detectBubbles(
     ],
     { signal },
   );
-  return normalizeBubbles(result.bubbles ?? [], page.width, page.height);
+  return normalizeBubbles(Array.isArray(result.bubbles) ? result.bubbles : [], page.width, page.height);
 }
 
-export function sampleBackground(ctx: CanvasRenderingContext2D, b: Bubble): string {
-  const x = Math.round(b.box.x + b.box.w * 0.2);
-  const y = Math.round(b.box.y + b.box.h * 0.2);
-  const w = Math.max(1, Math.round(b.box.w * 0.6));
-  const h = Math.max(1, Math.round(b.box.h * 0.6));
+interface SampledStyle {
+  topColor: string;
+  bottomColor: string;
+  color: string;
+  variance: number;
+  gradientDelta: number;
+  bgMode: BubbleBgMode;
+}
+
+function toHex(r: number, g: number, b: number): string {
+  const h = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 255;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+function rgbDistance(a: [number, number, number], b: [number, number, number]): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const m = hex.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+  if (!m) return [255, 255, 255];
+  return [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+}
+
+// Samples the perimeter ring of a bubble (avoiding dark ink strokes in the
+// center) to accurately capture solid fills, top-to-bottom gradients (common on
+// manhwa/webtoon narration boxes), and ornate/translucent art backgrounds.
+export function sampleBubbleStyle(ctx: CanvasRenderingContext2D, b: Bubble): SampledStyle {
+  const fallback: SampledStyle = {
+    topColor: b.background,
+    bottomColor: b.background,
+    color: b.background,
+    variance: 0,
+    gradientDelta: 0,
+    bgMode: b.isSfx ? "none" : "solid",
+  };
+  if (b.isSfx || b.shape === "sfx") {
+    return { ...fallback, bgMode: "none" };
+  }
+
+  const cw = ctx.canvas.width;
+  const ch = ctx.canvas.height;
+  const x0 = Math.max(0, Math.min(cw - 1, Math.floor(b.box.x)));
+  const y0 = Math.max(0, Math.min(ch - 1, Math.floor(b.box.y)));
+  const x1 = Math.max(x0 + 1, Math.min(cw, Math.ceil(b.box.x + b.box.w)));
+  const y1 = Math.max(y0 + 1, Math.min(ch, Math.ceil(b.box.y + b.box.h)));
+  const w = x1 - x0;
+  const h = y1 - y0;
+
   try {
-    const data = ctx.getImageData(x, y, w, h).data;
-    let r = 0;
-    let g = 0;
-    let bl = 0;
-    const step = Math.max(4, Math.floor(data.length / 4 / 16) * 4);
-    let count = 0;
-    for (let i = 0; i < data.length; i += step) {
-      r += data[i];
-      g += data[i + 1];
-      bl += data[i + 2];
-      count++;
+    const data = ctx.getImageData(x0, y0, w, h).data;
+    const topR: number[] = [];
+    const topG: number[] = [];
+    const topB: number[] = [];
+    const botR: number[] = [];
+    const botG: number[] = [];
+    const botB: number[] = [];
+    const allR: number[] = [];
+    const allG: number[] = [];
+    const allB: number[] = [];
+
+    const bandX = Math.max(2, Math.floor(w * 0.12));
+    const bandY = Math.max(2, Math.floor(h * 0.12));
+    const stride = Math.max(1, Math.floor(Math.sqrt((w * h) / 400)));
+
+    for (let y = 0; y < h; y += stride) {
+      for (let x = 0; x < w; x += stride) {
+        const onRing = x < bandX || x >= w - bandX || y < bandY || y >= h - bandY;
+        if (!onRing) continue;
+        const idx = (y * w + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const bl = data[idx + 2];
+        allR.push(r);
+        allG.push(g);
+        allB.push(bl);
+        if (y < h * 0.38) {
+          topR.push(r);
+          topG.push(g);
+          topB.push(bl);
+        } else if (y > h * 0.62) {
+          botR.push(r);
+          botG.push(g);
+          botB.push(bl);
+        }
+      }
     }
-    if (count === 0) return "#ffffff";
-    const hex = (v: number) => Math.round(v / count).toString(16).padStart(2, "0");
-    return `#${hex(r)}${hex(g)}${hex(bl)}`;
+
+    if (allR.length < 4) return fallback;
+
+    const mr = median(allR);
+    const mg = median(allG);
+    const mb = median(allB);
+    const color = toHex(mr, mg, mb);
+
+    const tr = topR.length >= 2 ? median(topR) : mr;
+    const tg = topG.length >= 2 ? median(topG) : mg;
+    const tb = topB.length >= 2 ? median(topB) : mb;
+    const br = botR.length >= 2 ? median(botR) : mr;
+    const bg = botG.length >= 2 ? median(botG) : mg;
+    const bb = botB.length >= 2 ? median(botB) : mb;
+
+    const topColor = toHex(tr, tg, tb);
+    const bottomColor = toHex(br, bg, bb);
+
+    let sumDist = 0;
+    for (let i = 0; i < allR.length; i++) {
+      sumDist += rgbDistance([allR[i], allG[i], allB[i]], [mr, mg, mb]);
+    }
+    const variance = sumDist / allR.length;
+    const gradientDelta = rgbDistance([tr, tg, tb], [br, bg, bb]);
+
+    // Ornate/busy translucent frames show high variance on the perimeter ring.
+    // Smooth gradients have high top-to-bottom delta, so draw a gradient solid fill.
+    const bgMode: BubbleBgMode =
+      variance > 38 && gradientDelta < variance * 1.45 ? "frosted" : "solid";
+
+    return { topColor, bottomColor, color, variance, gradientDelta, bgMode };
   } catch {
-    return "#ffffff";
+    return fallback;
   }
 }
 
+export function sampleBackground(ctx: CanvasRenderingContext2D, b: Bubble): string {
+  return sampleBubbleStyle(ctx, b).color;
+}
+
 function luminance(hex: string): number {
-  const m = hex.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
-  if (!m) return 1;
-  const r = parseInt(m[1], 16);
-  const g = parseInt(m[2], 16);
-  const b = parseInt(m[3], 16);
+  const [r, g, b] = hexToRgb(hex);
   return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function segmentTextTokens(text: string): string[] {
+  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
+    try {
+      const seg = new Intl.Segmenter(THAI_RE.test(text) ? "th" : undefined, { granularity: "word" });
+      return Array.from(seg.segment(text), (s) => s.segment);
+    } catch {
+      // fall through
+    }
+  }
+  return Array.from(text);
+}
+
+function splitLongToken(ctx: CanvasRenderingContext2D, token: string, maxWidth: number): string[] {
+  const parts = Array.from(token);
+  const out: string[] = [];
+  let cur = "";
+  for (const ch of parts) {
+    const next = cur + ch;
+    if (ctx.measureText(next).width <= maxWidth || !cur) {
+      cur = next;
+    } else {
+      out.push(cur);
+      cur = ch;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const paragraphs = text.split(/\n+/).filter((p) => p.trim().length > 0);
+  const lines: string[] = [];
+  for (const para of paragraphs) {
+    const hasSpaces = para.includes(" ");
+    const tokens = hasSpaces ? para.split(/(\s+)/).filter((t) => t.length > 0) : segmentTextTokens(para);
+    let current = "";
+    for (const token of tokens) {
+      if (hasSpaces && /^\s+$/.test(token)) {
+        if (current) current += " ";
+        continue;
+      }
+      const trimmedCurrent = hasSpaces ? current.trimEnd() : current;
+      const candidate = hasSpaces ? (trimmedCurrent ? `${trimmedCurrent} ${token}` : token) : current + token;
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        current = candidate;
+        continue;
+      }
+      if (trimmedCurrent) {
+        lines.push(trimmedCurrent);
+      }
+      if (ctx.measureText(token).width > maxWidth) {
+        const pieces = splitLongToken(ctx, token, maxWidth);
+        for (let i = 0; i < pieces.length - 1; i++) {
+          lines.push(pieces[i]);
+        }
+        current = pieces[pieces.length - 1] ?? "";
+      } else {
+        current = token;
+      }
+    }
+    const finalLine = hasSpaces ? current.trimEnd() : current;
+    if (finalLine) lines.push(finalLine);
+  }
+  return lines.length ? lines : [text];
 }
 
 export function fitText(
@@ -260,86 +517,44 @@ export function fitText(
   maxWidth: number,
   maxHeight: number,
   startSize: number,
-): { lines: string[]; size: number } {
+  fontFamily = "Sarabun, sans-serif",
+): { lines: string[]; size: number; lineHeight: number } {
+  const lhRatio = THAI_RE.test(text) ? 1.32 : 1.2;
   let size = Math.max(8, Math.round(startSize));
-  for (; size >= 8; size -= 2) {
-    ctx.font = `bold ${size}px Sarabun, sans-serif`;
-    const lines = wrap(ctx, text, maxWidth);
-    const lineHeight = size * 1.2;
-    if (lines.length * lineHeight <= maxHeight) return { lines, size };
-  }
-  ctx.font = `bold 8px Sarabun, sans-serif`;
-  return { lines: wrap(ctx, text, maxWidth), size: 8 };
-}
-
-function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
-  const paragraphs = text.split(/\n+/).filter((p) => p.trim().length > 0);
-  const lines: string[] = [];
-  for (const para of paragraphs) {
-    const words = para.includes(" ") ? para.split(/\s+/) : Array.from(para);
-    const joiner = para.includes(" ") ? " " : "";
-    let current = "";
-    for (const word of words) {
-      const candidate = current ? current + joiner + word : word;
-      if (ctx.measureText(candidate).width <= maxWidth || !current) {
-        current = candidate;
-      } else {
-        lines.push(current);
-        current = word;
-      }
-    }
-    if (current) lines.push(current);
-  }
-  return lines.length ? lines : [text];
-}
-
-export function renderPage(
-  canvas: HTMLCanvasElement,
-  page: MangaPage,
-  opts: { showOriginal: boolean },
-  image?: HTMLImageElement,
-): void {
-  canvas.width = page.width;
-  canvas.height = page.height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  if (image) {
-    ctx.drawImage(image, 0, 0, page.width, page.height);
-  }
-  if (opts.showOriginal) return;
-
-  for (const b of page.bubbles) {
-    if (!b.translation) continue;
-    const pad = 0.1;
-    const rx = b.box.x + b.box.w * pad;
-    const ry = b.box.y + b.box.h * pad;
-    const rw = b.box.w * (1 - pad * 2);
-    const rh = b.box.h * (1 - pad * 2);
-    ctx.save();
-    ctx.filter = "blur(2px)";
-    ctx.fillStyle = b.background;
-    roundRect(ctx, rx, ry, rw, rh, Math.min(12, rw / 3));
-    ctx.fill();
-    ctx.restore();
-
-    const textColor = luminance(b.background) < 0.5 ? "#ffffff" : "#111111";
-    const fontFamily = b.isSfx ? '"Comic Neue", cursive' : "Sarabun, sans-serif";
-    const size = Math.round(b.fontSize * (b.isSfx ? 1.4 : 1));
-    ctx.save();
+  const safeMaxW = Math.max(12, maxWidth);
+  const safeMaxH = Math.max(12, maxHeight);
+  while (size >= 8) {
     ctx.font = `bold ${size}px ${fontFamily}`;
-    const { lines, size: fitted } = fitText(ctx, b.translation, rw * 0.9, rh * 0.9, size);
-    ctx.font = `bold ${fitted}px ${fontFamily}`;
-    ctx.fillStyle = textColor;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const lineHeight = fitted * 1.2;
-    const total = lines.length * lineHeight;
-    const startY = b.box.y + b.box.h / 2 - total / 2 + lineHeight / 2;
-    lines.forEach((line, i) => {
-      ctx.fillText(line, b.box.x + b.box.w / 2, startY + i * lineHeight);
-    });
-    ctx.restore();
+    const lines = wrap(ctx, text, safeMaxW);
+    const lineHeight = size * lhRatio;
+    if (lines.length * lineHeight <= safeMaxH) {
+      return { lines, size, lineHeight };
+    }
+    size -= size > 18 ? 2 : 1;
   }
+  ctx.font = `bold 8px ${fontFamily}`;
+  return { lines: wrap(ctx, text, safeMaxW), size: 8, lineHeight: 8 * lhRatio };
+}
+
+function drawBubblePath(
+  ctx: CanvasRenderingContext2D,
+  shape: BubbleShape,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (shape === "ellipse") {
+    ctx.beginPath();
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.closePath();
+    return;
+  }
+  if (shape === "rect") {
+    roundRect(ctx, x, y, w, h, Math.min(4, Math.min(w, h) * 0.06));
+    return;
+  }
+  roundRect(ctx, x, y, w, h, Math.min(20, Math.min(w, h) * 0.28));
 }
 
 function roundRect(
@@ -358,4 +573,141 @@ function roundRect(
   ctx.arcTo(x, y + h, x, y, radius);
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
+}
+
+function pickInkAndOutline(bgHex: string, explicitInk?: string): { ink: string; outline: string; needsOutline: boolean } {
+  const bgLum = luminance(bgHex);
+  const ink = explicitInk && /^#[0-9a-f]{6}$/i.test(explicitInk)
+    ? explicitInk
+    : bgLum < 0.52
+      ? "#ffffff"
+      : "#161616";
+  const inkLum = luminance(ink);
+  const contrast = (Math.max(bgLum, inkLum) + 0.05) / (Math.min(bgLum, inkLum) + 0.05);
+  const outline = inkLum > 0.5 ? "rgba(18,16,24,0.92)" : "rgba(255,255,255,0.94)";
+  return { ink, outline, needsOutline: contrast < 4.5 };
+}
+
+function rgbaFromHex(hex: string, alpha: number): string {
+  const [r, g, b] = hexToRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function renderPage(
+  canvas: HTMLCanvasElement,
+  page: MangaPage,
+  opts: { showOriginal: boolean; overlayStyle?: OverlayStyle },
+  image?: HTMLImageElement,
+): void {
+  canvas.width = page.width;
+  canvas.height = page.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  if (image) {
+    ctx.drawImage(image, 0, 0, page.width, page.height);
+  }
+  const style: OverlayStyle = opts.showOriginal ? "original" : opts.overlayStyle ?? "clean";
+  if (style === "original") return;
+
+  for (const b of page.bubbles) {
+    if (!b.translation || !b.translation.trim()) continue;
+    const shape: BubbleShape = b.isSfx ? "sfx" : b.shape ?? "rounded";
+    const sampled =
+      b.userEdited
+        ? {
+            topColor: b.background,
+            bottomColor: b.background,
+            color: b.background,
+            variance: 0,
+            gradientDelta: 0,
+            bgMode: b.bgMode ?? (shape === "sfx" ? "none" : "solid"),
+          }
+        : image
+          ? sampleBubbleStyle(ctx, b)
+          : {
+              topColor: b.sampledBg ?? b.background,
+              bottomColor: b.sampledBg ?? b.background,
+              color: b.sampledBg ?? b.background,
+              variance: 0,
+              gradientDelta: 0,
+              bgMode: b.bgMode ?? (shape === "sfx" ? "none" : "solid"),
+            };
+
+    const bgMode: BubbleBgMode = b.bgMode ?? sampled.bgMode;
+    const bleed = bgMode === "solid" ? 0.03 : 0.02;
+    const rx = Math.max(0, b.box.x - b.box.w * bleed);
+    const ry = Math.max(0, b.box.y - b.box.h * bleed);
+    const rw = Math.min(page.width - rx, b.box.w * (1 + bleed * 2));
+    const rh = Math.min(page.height - ry, b.box.h * (1 + bleed * 2));
+
+    if (bgMode !== "none" && shape !== "sfx") {
+      ctx.save();
+      if (bgMode === "frosted" || style === "subtle") {
+        const alpha = style === "subtle" ? 0.78 : 0.84;
+        const grad = ctx.createLinearGradient(rx, ry, rx, ry + rh);
+        grad.addColorStop(0, rgbaFromHex(sampled.topColor, alpha));
+        grad.addColorStop(1, rgbaFromHex(sampled.bottomColor, alpha));
+        ctx.fillStyle = grad;
+        ctx.shadowColor = rgbaFromHex(sampled.color, 0.55);
+        ctx.shadowBlur = Math.max(6, Math.min(18, Math.min(rw, rh) * 0.14));
+        drawBubblePath(ctx, shape, rx, ry, rw, rh);
+        ctx.fill();
+      } else {
+        // Solid fill matching bubble perimeter (supports vertical gradients).
+        if (sampled.gradientDelta > 18) {
+          const grad = ctx.createLinearGradient(rx, ry, rx, ry + rh);
+          grad.addColorStop(0, sampled.topColor);
+          grad.addColorStop(1, sampled.bottomColor);
+          ctx.fillStyle = grad;
+        } else {
+          ctx.fillStyle = sampled.color;
+        }
+        drawBubblePath(ctx, shape, rx, ry, rw, rh);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    const { ink, outline, needsOutline } = pickInkAndOutline(sampled.color, b.textColor);
+    const isThai = THAI_RE.test(b.translation);
+    const fontFamily = shape === "sfx"
+      ? (isThai ? '"Kanit", "Sarabun", sans-serif' : '"Comic Neue", cursive, sans-serif')
+      : '"Sarabun", sans-serif';
+    const maxW = shape === "ellipse" ? rw * 0.78 : rw * 0.88;
+    const maxH = shape === "ellipse" ? rh * 0.78 : rh * 0.88;
+    const startSize = Math.round(b.fontSize * (shape === "sfx" ? 1.25 : 1));
+    const { lines, size: fitted, lineHeight } = fitText(ctx, b.translation, maxW, maxH, startSize, fontFamily);
+
+    ctx.save();
+    ctx.font = `bold ${fitted}px ${fontFamily}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    ctx.miterLimit = 2;
+
+    const totalH = lines.length * lineHeight;
+    const cx = b.box.x + b.box.w / 2;
+    const startY = b.box.y + b.box.h / 2 - totalH / 2 + lineHeight / 2;
+
+    const shouldStroke = shape === "sfx" || bgMode === "frosted" || bgMode === "none" || style === "subtle" || needsOutline;
+    if (shouldStroke) {
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(2.5, Math.min(8, fitted * (shape === "sfx" ? 0.24 : 0.18)));
+      if (shape === "sfx" || bgMode === "none") {
+        ctx.shadowColor = "rgba(0,0,0,0.35)";
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetY = 1;
+      }
+      lines.forEach((line, i) => {
+        ctx.strokeText(line, cx, startY + i * lineHeight);
+      });
+    }
+
+    ctx.shadowColor = "transparent";
+    ctx.fillStyle = ink;
+    lines.forEach((line, i) => {
+      ctx.fillText(line, cx, startY + i * lineHeight);
+    });
+    ctx.restore();
+  }
 }

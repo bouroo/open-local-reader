@@ -1,5 +1,18 @@
 export type SourceLanguage = "auto" | "ja" | "ko" | "zh" | "en";
 export type TargetLanguage = "th" | "en" | "ja" | "ko" | "zh" | "es" | "fr" | "de";
+export type MangaLayout = "webtoon" | "paged";
+export type OverlayStyle = "clean" | "subtle" | "original";
+export type BubbleShape = "ellipse" | "rounded" | "rect" | "sfx";
+export type BubbleBgMode = "solid" | "frosted" | "none";
+
+export interface ModelInfo {
+  id: string;
+  supportsVision?: boolean;
+  visionSource?: "api" | "heuristic";
+  contextLength?: number;
+  supportsJson?: boolean;
+  ownedBy?: string;
+}
 
 export interface Profile {
   id: string;
@@ -8,6 +21,8 @@ export interface Profile {
   apiKey: string;
   textModel: string;
   visionModel: string;
+  modelNote?: string;
+  cachedModels?: ModelInfo[];
 }
 
 export interface Settings {
@@ -20,6 +35,10 @@ export interface Settings {
   fontFamily: string;
   viewMode: "translated" | "bilingual" | "side-by-side";
   mangaUrlKeywords: string[];
+  concurrency: number;
+  visionMaxDimension: number;
+  mangaLayout: MangaLayout;
+  overlayStyle: OverlayStyle;
 }
 
 export interface GlossaryEntry {
@@ -57,8 +76,13 @@ export interface Bubble {
   source: string;
   translation?: string;
   background: string;
+  sampledBg?: string;
+  textColor?: string;
+  shape?: BubbleShape;
+  bgMode?: BubbleBgMode;
   fontSize: number;
   isSfx: boolean;
+  userEdited?: boolean;
 }
 
 export interface MangaPage {
@@ -69,12 +93,15 @@ export interface MangaPage {
   width: number;
   height: number;
   bubbles: Bubble[];
+  status?: "pending" | "translating" | "done" | "error";
+  error?: string;
 }
 
 export interface MangaChapter {
   id: string;
   url: string;
   title: string;
+  seriesKey?: string;
   pages: MangaPage[];
   prevUrl?: string;
   nextUrl?: string;
@@ -84,4 +111,5 @@ export interface MangaChapter {
 export interface LlmError {
   status: number;
   message: string;
+  code?: "missing_model" | "vision_unsupported" | "auth" | "not_found" | "payload_too_large" | "network";
 }

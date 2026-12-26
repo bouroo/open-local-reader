@@ -1,16 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Chapter, MangaChapter, MangaPage, Settings } from "@/types";
-import { loadSettings, saveSettings, pushRecentUrl, getChapter, getManga, putManga, putImage } from "@/services/storage";
+import type {
+  Bubble,
+  Chapter,
+  MangaChapter,
+  MangaLayout,
+  MangaPage,
+  OverlayStyle,
+  Settings,
+} from "@/types";
+import {
+  getChapter,
+  getImage,
+  getManga,
+  loadGlossary,
+  loadSettings,
+  pushRecentUrl,
+  putImage,
+  putManga,
+  saveSettings,
+} from "@/services/storage";
 import { fetchHtml, parseChapter } from "@/services/novelParser";
 import {
+  detectBubbles,
   extractImages,
   extractMangaNav,
-  unzipCbz,
+  isMangaHtml,
   loadPageObjectUrl,
   loadProxyImage,
-  detectBubbles,
+  mangaSeriesKey,
+  unzipCbz,
 } from "@/services/mangaPipeline";
-import { loadGlossary } from "@/services/storage";
+import { isFatalLlmError } from "@/services/llmClient";
 import { SettingsContext, type SettingsContextValue } from "@/settingsContext";
 import { errorMessage } from "@/utils/errorMessage";
 import { mapLimit } from "@/utils/mapLimit";
@@ -30,10 +50,23 @@ export default function App() {
   const [manga, setManga] = useState<MangaChapter | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
+  const [translatingManga, setTranslatingManga] = useState(false);
+  const [mangaProgress, setMangaProgress] = useState<{ downloaded: number; translated: number; failed: number; total: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [glossaryFor, setGlossaryFor] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const runIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const mangaRef = useRef<MangaChapter | null>(null);
+  const settingsRef = useRef(settings);
+
+  useEffect(() => {
+    mangaRef.current = manga;
+  }, [manga]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 400);
@@ -56,14 +89,253 @@ export default function App() {
     root.dataset.theme = settings.theme;
   }, [settings.theme]);
 
-  const activeProfile = settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0];
+  const activeProfile =
+    settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0];
 
-  const loadNovel = useCallback(async (url: string, runId: number) => {
+  const stopMangaWork = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setTranslatingManga(false);
+    setLoading(null);
+  }, []);
+
+  const translatePagesQueue = useCallback(
+    async (
+      targetIds: string[],
+      base: { url: string; title: string; seriesKey: string; prevUrl?: string; nextUrl?: string },
+      runId: number,
+      force = false,
+    ) => {
+      const curSettings = settingsRef.current;
+      const profile =
+        curSettings.profiles.find((p) => p.id === curSettings.activeProfileId) ??
+        curSettings.profiles[0];
+      if (!profile) {
+        setError("Add an API profile with a Vision/OCR model in Settings to translate manga pages.");
+        return;
+      }
+
+      if (!profile.visionModel.trim()) {
+        setError(
+          "No Vision / OCR model is set for the active profile. Open Settings and select a vision-capable model (vision requests will not fall back to the text model).",
+        );
+        return;
+      }
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setTranslatingManga(true);
+      const glossary = loadGlossary(base.seriesKey).entries;
+      const concurrency = Math.max(1, Math.min(4, curSettings.concurrency || 2));
+      const maxDim = curSettings.visionMaxDimension ?? 1600;
+      let fatalMessage: string | null = null;
+
+      try {
+        const snapshot = mangaRef.current;
+        if (!snapshot) return;
+        const pageMap = new Map(snapshot.pages.map((p) => [p.id, p]));
+        const queue = targetIds
+          .map((id) => pageMap.get(id))
+          .filter((p): p is MangaPage => Boolean(p))
+          .filter((p) => force || p.status !== "done");
+
+        if (queue.length === 0) return;
+
+        await mapLimit(queue, concurrency, async (page) => {
+          if (runId !== runIdRef.current || controller.signal.aborted || fatalMessage) return;
+
+          setManga((prev) => {
+            if (!prev || prev.id !== base.url) return prev;
+            return {
+              ...prev,
+              pages: prev.pages.map((p) =>
+                p.id === page.id ? { ...p, status: "translating", error: undefined } : p,
+              ),
+            };
+          });
+
+          try {
+            const bubbles = await detectBubbles(
+              profile,
+              { width: page.width, height: page.height, blob: page.imageBlob },
+              curSettings.sourceLanguage,
+              curSettings.targetLanguage,
+              glossary,
+              base.title,
+              controller.signal,
+              maxDim,
+            );
+            if (runId !== runIdRef.current || controller.signal.aborted) return;
+
+            setManga((prev) => {
+              if (!prev || prev.id !== base.url) return prev;
+              const next: MangaChapter = {
+                ...prev,
+                pages: prev.pages.map((p) =>
+                  p.id === page.id ? { ...p, bubbles, status: "done", error: undefined } : p,
+                ),
+              };
+              mangaRef.current = next;
+              void putManga(next);
+              const done = next.pages.filter((p) => p.status === "done").length;
+              const failed = next.pages.filter((p) => p.status === "error").length;
+              setMangaProgress((mp) =>
+                mp ? { ...mp, translated: done, failed } : { downloaded: next.pages.length, translated: done, failed, total: next.pages.length },
+              );
+              return next;
+            });
+          } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") return;
+            if (runId !== runIdRef.current) return;
+            const msg = errorMessage(err);
+            setError(msg);
+            setManga((prev) => {
+              if (!prev || prev.id !== base.url) return prev;
+              const next: MangaChapter = {
+                ...prev,
+                pages: prev.pages.map((p) =>
+                  p.id === page.id ? { ...p, status: "error", error: msg } : p,
+                ),
+              };
+              mangaRef.current = next;
+              const done = next.pages.filter((p) => p.status === "done").length;
+              const failed = next.pages.filter((p) => p.status === "error").length;
+              setMangaProgress((mp) =>
+                mp ? { ...mp, translated: done, failed } : { downloaded: next.pages.length, translated: done, failed, total: next.pages.length },
+              );
+              return next;
+            });
+            if (isFatalLlmError(err)) {
+              fatalMessage = msg;
+              controller.abort();
+            }
+          }
+        });
+      } finally {
+        if (abortRef.current === controller) abortRef.current = null;
+        if (runId === runIdRef.current) {
+          setTranslatingManga(false);
+          setLoading(null);
+        }
+      }
+    },
+    [],
+  );
+
+  const loadMangaFromHtml = useCallback(
+    async (url: string, html: string, runId: number) => {
+      setError(null);
+      setLoading("Extracting manga pages…");
+      try {
+        const images = extractImages(html, url);
+        if (images.length === 0) {
+          throw new Error("No images found on this page; upload a CBZ instead.");
+        }
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const title = doc.querySelector("h1")?.textContent?.trim() || doc.title || url;
+        const nav = extractMangaNav(html, url);
+        const seriesKey = mangaSeriesKey(url);
+        const cached = await getManga(url);
+        if (runId !== runIdRef.current) return;
+
+        pushRecentUrl(url);
+        setMangaProgress({ downloaded: 0, translated: 0, failed: 0, total: images.length });
+
+        const loaded: MangaPage[] = new Array<MangaPage>(images.length);
+        let downloaded = 0;
+        const initial: MangaChapter = {
+          id: url,
+          url,
+          title,
+          seriesKey,
+          pages: [],
+          prevUrl: nav.prevUrl ?? cached?.prevUrl,
+          nextUrl: nav.nextUrl ?? cached?.nextUrl,
+          fetchedAt: Date.now(),
+        };
+        mangaRef.current = initial;
+        setManga(initial);
+
+        await mapLimit(images, 4, async (imageUrl, index) => {
+          if (runId !== runIdRef.current) return;
+          const pageId = `${url}#${index}`;
+          const cachedPage = cached?.pages.find((p) => p.id === pageId);
+          let blob: Blob | undefined;
+          let objectUrl: string;
+          let width: number;
+          let height: number;
+
+          const cachedBlob = await getImage(pageId);
+          if (cachedBlob && cachedPage) {
+            blob = cachedBlob;
+            objectUrl = URL.createObjectURL(cachedBlob);
+            width = cachedPage.width;
+            height = cachedPage.height;
+          } else {
+            const res = await loadProxyImage(imageUrl, url);
+            blob = res.blob;
+            objectUrl = res.url;
+            width = res.width;
+            height = res.height;
+            void putImage(pageId, res.blob);
+          }
+
+          if (runId !== runIdRef.current) return;
+          const page: MangaPage = {
+            id: pageId,
+            index,
+            imageBlob: blob,
+            imageUrl: objectUrl,
+            width,
+            height,
+            bubbles: cachedPage?.bubbles ?? [],
+            status: cachedPage?.status === "done" ? "done" : "pending",
+          };
+          loaded[index] = page;
+          downloaded++;
+
+          const compact = loaded.filter((p): p is MangaPage => Boolean(p));
+          const done = compact.filter((p) => p.status === "done").length;
+          const failed = compact.filter((p) => p.status === "error").length;
+          const nextChapter: MangaChapter = {
+            ...initial,
+            pages: compact,
+            fetchedAt: Date.now(),
+          };
+          mangaRef.current = nextChapter;
+          setManga(nextChapter);
+          setMangaProgress({ downloaded, translated: done, failed, total: images.length });
+          setLoading(downloaded < images.length ? `Downloading pages ${downloaded}/${images.length}…` : null);
+        });
+
+        if (runId !== runIdRef.current) return;
+        const ordered = loaded.filter((p): p is MangaPage => Boolean(p));
+        const pendingIds = ordered.filter((p) => p.status !== "done").map((p) => p.id);
+        await putManga({
+          ...initial,
+          pages: ordered,
+          fetchedAt: Date.now(),
+        });
+        if (pendingIds.length > 0) {
+          await translatePagesQueue(
+            pendingIds,
+            { url, title, seriesKey, prevUrl: initial.prevUrl, nextUrl: initial.nextUrl },
+            runId,
+          );
+        }
+      } catch (err) {
+        if (runId === runIdRef.current) setError(errorMessage(err));
+      } finally {
+        if (runId === runIdRef.current) setLoading(null);
+      }
+    },
+    [translatePagesQueue],
+  );
+
+  const loadNovelFromHtml = useCallback(async (url: string, html: string, runId: number) => {
     setError(null);
-    setLoading("Fetching chapter…");
+    setLoading("Parsing chapter…");
     try {
-      const html = await fetchHtml(url);
-      if (runId !== runIdRef.current) return;
       const parsed = parseChapter(html, url);
       const cached = await getChapter(url);
       if (runId !== runIdRef.current) return;
@@ -78,7 +350,9 @@ export default function App() {
         fetchedAt: Date.now(),
       };
       const hasAllTranslations =
-        cached && cached.paragraphs.length === fresh.paragraphs.length && cached.paragraphs.every((p) => p.translation);
+        cached &&
+        cached.paragraphs.length === fresh.paragraphs.length &&
+        cached.paragraphs.every((p) => p.translation);
       setChapter(hasAllTranslations ? cached : fresh);
       pushRecentUrl(url);
     } catch (err) {
@@ -88,108 +362,28 @@ export default function App() {
     }
   }, []);
 
-  const loadMangaPages = useCallback(
-    async (
-      pages: MangaPage[],
-      base: { url: string; title: string; prevUrl?: string; nextUrl?: string },
-      runId: number,
-    ) => {
-      const profile = settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0];
-      const built: MangaPage[] = [];
-      const existing = await getManga(base.url);
-      const prevUrl = base.prevUrl ?? existing?.prevUrl;
-      const nextUrl = base.nextUrl ?? existing?.nextUrl;
-      for (const page of pages) {
-        if (runId !== runIdRef.current) return;
-        let bubbles = page.bubbles;
-        if (profile) {
-          setLoading(`Reading speech bubbles on page ${page.index + 1}/${pages.length}…`);
-          try {
-            bubbles = await detectBubbles(
-              profile,
-              { width: page.width, height: page.height, blob: page.imageBlob },
-              settings.sourceLanguage,
-              settings.targetLanguage,
-              loadGlossary(base.url).entries,
-              base.title,
-            );
-          } catch (err) {
-            if (runId !== runIdRef.current) return;
-            setError(errorMessage(err));
-          }
-        }
-        const updated: MangaPage = { ...page, bubbles };
-        built.push(updated);
-        setManga({
-          id: base.url,
-          url: base.url,
-          title: base.title,
-          pages: [...built],
-          prevUrl,
-          nextUrl,
-          fetchedAt: Date.now(),
-        });
-      }
-      if (runId !== runIdRef.current) return;
-      await putManga({
-        id: base.url,
-        url: base.url,
-        title: base.title,
-        pages: built,
-        prevUrl,
-        nextUrl,
-        fetchedAt: Date.now(),
-      });
-    },
-    [settings],
-  );
-
-  const loadMangaUrl = useCallback(
-    async (url: string, runId: number) => {
+  const loadUrl = useCallback(
+    async (url: string, runId: number, forcedMode?: Mode) => {
       setError(null);
-      setLoading("Fetching manga page…");
+      setLoading("Fetching page…");
       try {
         const html = await fetchHtml(url);
-        const images = extractImages(html, url);
-        if (images.length === 0) {
-          throw new Error("No images found on this page; upload a CBZ instead.");
-        }
-        const doc = new DOMParser().parseFromString(html, "text/html");
-        const title = doc.querySelector("h1")?.textContent?.trim() || doc.title || url;
-        const nav = extractMangaNav(html, url);
-        pushRecentUrl(url);
-        const loaded = await mapLimit(images, 3, async (imageUrl, index) => {
-          const res = await loadProxyImage(imageUrl, url);
-          await putImage(`${url}#${index}`, res.blob);
-          const effect: MangaPage = {
-            id: `${url}#${index}`,
-            index,
-            imageBlob: res.blob,
-            imageUrl: res.url,
-            width: res.width,
-            height: res.height,
-            bubbles: [],
-          };
-          return effect;
-        });
         if (runId !== runIdRef.current) return;
-        setManga({
-          id: url,
-          url,
-          title,
-          pages: loaded,
-          prevUrl: nav.prevUrl,
-          nextUrl: nav.nextUrl,
-          fetchedAt: Date.now(),
-        });
-        await loadMangaPages(loaded, { url, title, prevUrl: nav.prevUrl, nextUrl: nav.nextUrl }, runId);
+        const detectedManga = isMangaHtml(html, url);
+        const nextMode: Mode =
+          forcedMode ?? (detectedManga || isMangaUrl(url, settingsRef.current.mangaUrlKeywords) ? "manga" : mode);
+        setMode(nextMode);
+        if (nextMode === "manga") {
+          await loadMangaFromHtml(url, html, runId);
+        } else {
+          await loadNovelFromHtml(url, html, runId);
+        }
       } catch (err) {
         if (runId === runIdRef.current) setError(errorMessage(err));
-      } finally {
         if (runId === runIdRef.current) setLoading(null);
       }
     },
-    [loadMangaPages],
+    [loadMangaFromHtml, loadNovelFromHtml, mode],
   );
 
   const loadFiles = useCallback(
@@ -200,7 +394,9 @@ export default function App() {
         const imageFiles =
           files.length === 1 && /\.(cbz|zip)$/i.test(files[0].name) ? await unzipCbz(files[0]) : files;
         if (imageFiles.length === 0) throw new Error("No images found in the uploaded files.");
-        const base = { url: `local://${files[0].name}`, title: files[0].name.replace(/\.(cbz|zip)$/i, "") };
+        const title = files[0].name.replace(/\.(cbz|zip)$/i, "");
+        const url = `local://${files[0].name}`;
+        const seriesKey = url;
         const loaded: MangaPage[] = [];
         for (let i = 0; i < imageFiles.length; i++) {
           const blobUrl = URL.createObjectURL(imageFiles[i]);
@@ -208,57 +404,95 @@ export default function App() {
           URL.revokeObjectURL(blobUrl);
           if (!res) continue;
           loaded.push({
-            id: `${base.url}#${i}`,
+            id: `${url}#${i}`,
             index: loaded.length,
             imageBlob: res.blob,
             imageUrl: res.url,
             width: res.width,
             height: res.height,
             bubbles: [],
+            status: "pending",
           });
         }
         if (loaded.length === 0) throw new Error("Uploaded files could not be read as images.");
         if (runId !== runIdRef.current) return;
-        setManga({ id: base.url, url: base.url, title: base.title, pages: loaded, fetchedAt: Date.now() });
-        await loadMangaPages(loaded, base, runId);
+        const nextChapter: MangaChapter = {
+          id: url,
+          url,
+          title,
+          seriesKey,
+          pages: loaded,
+          fetchedAt: Date.now(),
+        };
+        mangaRef.current = nextChapter;
+        setManga(nextChapter);
+        setMangaProgress({ downloaded: loaded.length, translated: 0, failed: 0, total: loaded.length });
+        await translatePagesQueue(
+          loaded.map((p) => p.id),
+          { url, title, seriesKey },
+          runId,
+        );
       } catch (err) {
         if (runId === runIdRef.current) setError(errorMessage(err));
       } finally {
         if (runId === runIdRef.current) setLoading(null);
       }
     },
-    [loadMangaPages],
+    [translatePagesQueue],
   );
 
   const handleUrl = useCallback(
     (url: string, forcedMode?: Mode) => {
+      abortRef.current?.abort();
       const runId = ++runIdRef.current;
-      const nextMode =
-        forcedMode ?? (isMangaUrl(url, settings.mangaUrlKeywords) ? "manga" : mode);
-      setMode(nextMode);
+      const inferred =
+        forcedMode ?? (isMangaUrl(url, settingsRef.current.mangaUrlKeywords) ? "manga" : mode);
+      setMode(inferred);
       setChapter(null);
       setManga(null);
-      if (nextMode === "manga") {
-        void loadMangaUrl(url, runId);
-      } else {
-        void loadNovel(url, runId);
-      }
+      setMangaProgress(null);
+      setTranslatingManga(false);
+      void loadUrl(url, runId, forcedMode);
     },
-    [loadMangaUrl, loadNovel, mode, settings.mangaUrlKeywords],
+    [loadUrl, mode],
   );
 
   const handleFiles = useCallback(
     (files: File[]) => {
+      abortRef.current?.abort();
       const runId = ++runIdRef.current;
       setMode("manga");
       setChapter(null);
       setManga(null);
+      setMangaProgress(null);
+      setTranslatingManga(false);
       void loadFiles(files, runId);
     },
     [loadFiles],
   );
 
-  const handleBubbleChange = useCallback((bubble: MangaPage["bubbles"][number], pageId: string) => {
+  // Keyboard shortcuts: [ / ] to jump prev/next chapter when not typing in inputs.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (settingsOpen || glossaryFor) return;
+      const target = e.target as HTMLElement | null;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const prevUrl = mode === "manga" ? manga?.prevUrl : chapter?.prevUrl;
+      const nextUrl = mode === "manga" ? manga?.nextUrl : chapter?.nextUrl;
+      if (e.key === "[" && prevUrl) {
+        window.scrollTo({ top: 0 });
+        handleUrl(prevUrl, mode);
+      } else if (e.key === "]" && nextUrl) {
+        window.scrollTo({ top: 0 });
+        handleUrl(nextUrl, mode);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [chapter?.nextUrl, chapter?.prevUrl, glossaryFor, handleUrl, manga?.nextUrl, manga?.prevUrl, mode, settingsOpen]);
+
+  const handleBubbleChange = useCallback((bubble: Bubble, pageId: string) => {
     setManga((prev) => {
       if (!prev) return prev;
       const pages = prev.pages.map((page) =>
@@ -267,27 +501,129 @@ export default function App() {
           : page,
       );
       const next = { ...prev, pages };
+      mangaRef.current = next;
       void putManga(next);
       return next;
     });
   }, []);
 
+  const handleBubbleRemove = useCallback((bubbleId: string, pageId: string) => {
+    setManga((prev) => {
+      if (!prev) return prev;
+      const pages = prev.pages.map((page) =>
+        page.id === pageId
+          ? { ...page, bubbles: page.bubbles.filter((b) => b.id !== bubbleId) }
+          : page,
+      );
+      const next = { ...prev, pages };
+      mangaRef.current = next;
+      void putManga(next);
+      return next;
+    });
+  }, []);
+
+  const handleBubbleAdd = useCallback((bubble: Bubble, pageId: string) => {
+    setManga((prev) => {
+      if (!prev) return prev;
+      const pages = prev.pages.map((page) =>
+        page.id === pageId ? { ...page, bubbles: [...page.bubbles, bubble] } : page,
+      );
+      const next = { ...prev, pages };
+      mangaRef.current = next;
+      void putManga(next);
+      return next;
+    });
+  }, []);
+
+  const handleRetranslatePage = useCallback(
+    (pageId: string) => {
+      const cur = mangaRef.current;
+      if (!cur) return;
+      setError(null);
+      const runId = runIdRef.current;
+      void translatePagesQueue(
+        [pageId],
+        {
+          url: cur.url,
+          title: cur.title,
+          seriesKey: cur.seriesKey ?? mangaSeriesKey(cur.url),
+          prevUrl: cur.prevUrl,
+          nextUrl: cur.nextUrl,
+        },
+        runId,
+        true,
+      );
+    },
+    [translatePagesQueue],
+  );
+
+  const handleRetryFailedPages = useCallback(() => {
+    const cur = mangaRef.current;
+    if (!cur) return;
+    setError(null);
+    const ids = cur.pages.filter((p) => p.status !== "done").map((p) => p.id);
+    if (ids.length === 0) return;
+    void translatePagesQueue(
+      ids,
+      {
+        url: cur.url,
+        title: cur.title,
+        seriesKey: cur.seriesKey ?? mangaSeriesKey(cur.url),
+        prevUrl: cur.prevUrl,
+        nextUrl: cur.nextUrl,
+      },
+      runIdRef.current,
+    );
+  }, [translatePagesQueue]);
+
+  const handleRetranslateChapter = useCallback(() => {
+    const cur = mangaRef.current;
+    if (!cur) return;
+    setError(null);
+    void translatePagesQueue(
+      cur.pages.map((p) => p.id),
+      {
+        url: cur.url,
+        title: cur.title,
+        seriesKey: cur.seriesKey ?? mangaSeriesKey(cur.url),
+        prevUrl: cur.prevUrl,
+        nextUrl: cur.nextUrl,
+      },
+      runIdRef.current,
+      true,
+    );
+  }, [translatePagesQueue]);
+
   const ctx: SettingsContextValue = { settings, update, activeProfile };
+  const progressPct =
+    mangaProgress && mangaProgress.total > 0
+      ? Math.round((mangaProgress.translated / mangaProgress.total) * 100)
+      : 0;
+  const activeReady = Boolean(
+    activeProfile && (mode === "manga" ? activeProfile.visionModel.trim() : activeProfile.textModel.trim()),
+  );
 
   return (
     <SettingsContext.Provider value={ctx}>
-      <div className="min-h-screen bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
-        <header className="sticky top-0 z-20 border-b border-neutral-200 bg-white/90 backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/90">
-          <div className="mx-auto flex max-w-4xl items-center gap-3 px-4 py-2">
+      <div className="min-h-screen" style={{ background: "var(--surface-bg)", color: "var(--text-primary)" }}>
+        <header className="themed-header sticky top-0 z-20">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-2.5 px-4 py-2.5">
             <h1 className="mr-auto text-sm font-semibold tracking-tight">Open Local Reader</h1>
-            <div className="flex rounded border border-neutral-300 text-xs dark:border-neutral-700">
+
+            <div
+              className="flex overflow-hidden rounded-lg border text-xs"
+              style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}
+            >
               {(["novel", "manga"] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
-                  className={`px-3 py-1 capitalize ${
-                    mode === m ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900" : ""
-                  }`}
+                  className="px-3 py-1 font-medium capitalize transition"
+                  style={
+                    mode === m
+                      ? { background: "var(--accent)", color: "#ffffff" }
+                      : { color: "var(--text-secondary)" }
+                  }
                   onClick={() => {
                     setMode(m);
                     window.scrollTo({ top: 0 });
@@ -297,47 +633,84 @@ export default function App() {
                 </button>
               ))}
             </div>
+
             <button
               type="button"
-              className="rounded border border-neutral-300 px-2 py-1 text-xs capitalize hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              className="themed-btn px-2.5 py-1 text-xs capitalize"
+              title="Cycle theme (dark / light / sepia)"
               onClick={() => {
-                const next = settings.theme === "dark" ? "light" : settings.theme === "light" ? "sepia" : "dark";
+                const next =
+                  settings.theme === "dark" ? "light" : settings.theme === "light" ? "sepia" : "dark";
                 update({ theme: next });
               }}
             >
               {settings.theme}
             </button>
+
             <button
               type="button"
               aria-label="Open settings"
-              className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              className="themed-btn flex items-center gap-1.5 px-2.5 py-1 text-xs"
               onClick={() => setSettingsOpen(true)}
             >
-              ⚙ Settings
+              <span
+                className="inline-block h-2 w-2 rounded-full"
+                style={{ background: activeReady ? "#10b981" : "#f59e0b" }}
+                aria-hidden="true"
+              />
+              <span className="max-w-[120px] truncate">{activeProfile ? activeProfile.name : "Setup API"}</span>
+              <span aria-hidden="true">⚙</span>
             </button>
           </div>
         </header>
 
-        <UrlInputBar onUrl={handleUrl} onFiles={handleFiles} />
+        <UrlInputBar onUrl={handleUrl} onFiles={handleFiles} loading={Boolean(loading)} />
 
         {error && (
-          <div className="mx-auto max-w-4xl px-4">
-            <div className="mb-3 flex items-center gap-3 rounded border border-red-400 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+          <div className="mx-auto max-w-5xl px-4">
+            <div
+              className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border px-3.5 py-2.5 text-sm"
+              style={{
+                background: "var(--danger-bg)",
+                borderColor: "var(--danger-border)",
+                color: "var(--danger-text)",
+              }}
+            >
               <span className="min-w-0 flex-1 break-words">{error}</span>
-              <button
-                type="button"
-                className="rounded border border-red-400 px-2 py-1 text-xs"
-                onClick={() => setError(null)}
-              >
-                Dismiss
-              </button>
+              <div className="flex items-center gap-2">
+                {mode === "manga" && manga && !translatingManga && manga.pages.some((p) => p.status !== "done") && (
+                  <button
+                    type="button"
+                    className="themed-btn px-2.5 py-1 text-xs"
+                    onClick={handleRetryFailedPages}
+                  >
+                    Retry failed
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="themed-btn px-2.5 py-1 text-xs"
+                  onClick={() => setSettingsOpen(true)}
+                >
+                  Settings
+                </button>
+                <button
+                  type="button"
+                  className="themed-btn px-2.5 py-1 text-xs"
+                  onClick={() => setError(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           </div>
         )}
 
-        {loading && (
-          <div className="mx-auto max-w-4xl px-4">
-            <p className="mb-3 text-xs opacity-70">{loading}</p>
+        {loading && !manga && (
+          <div className="mx-auto max-w-5xl px-4">
+            <p className="mb-3 text-xs" style={{ color: "var(--text-secondary)" }}>
+              {loading}
+            </p>
           </div>
         )}
 
@@ -351,55 +724,226 @@ export default function App() {
             />
           )}
           {mode === "novel" && !chapter && !loading && (
-            <p className="mx-auto max-w-4xl px-4 py-8 text-sm opacity-60">
-              Paste a novel chapter URL above. Configure an API profile in Settings first.
-            </p>
-          )}
-          {mode === "manga" && manga && (
-            <div className="mx-auto max-w-4xl px-4 py-4">
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                <h2 className="mr-auto text-lg font-semibold">{manga.title}</h2>
-                <button
-                  type="button"
-                  className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
-                  disabled={!manga.prevUrl}
-                  onClick={() => {
-                    if (!manga.prevUrl) return;
-                    window.scrollTo({ top: 0 });
-                    handleUrl(manga.prevUrl, "manga");
-                  }}
-                >
-                  Previous chapter
-                </button>
-                <button
-                  type="button"
-                  className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
-                  disabled={!manga.nextUrl}
-                  onClick={() => {
-                    if (!manga.nextUrl) return;
-                    window.scrollTo({ top: 0 });
-                    handleUrl(manga.nextUrl, "manga");
-                  }}
-                >
-                  Next chapter
-                </button>
-                <button
-                  type="button"
-                  className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                  onClick={() => window.scrollTo({ top: 0 })}
-                >
-                  Top
-                </button>
+            <div className="mx-auto max-w-2xl px-4 py-12">
+              <div className="themed-card space-y-4 rounded-2xl p-6 text-center shadow-sm">
+                <h2 className="text-lg font-semibold">Ready to read novels</h2>
+                <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
+                  Paste any novel chapter URL above for bilingual, side-by-side, or translated-only reading with your own LLM endpoint.
+                </p>
+                {!activeProfile && (
+                  <button
+                    type="button"
+                    className="themed-btn-primary px-4 py-2 text-sm"
+                    onClick={() => setSettingsOpen(true)}
+                  >
+                    Configure API profile
+                  </button>
+                )}
               </div>
-              {manga.pages.map((page) => (
-                <MangaCanvas key={page.id} page={page} onBubbleChange={handleBubbleChange} />
-              ))}
             </div>
           )}
+
+          {mode === "manga" && manga && (
+            <div className="mx-auto max-w-4xl px-2 pb-20 pt-2 sm:px-4">
+              <div
+                className="themed-card mb-3 space-y-2.5 rounded-xl p-3 shadow-sm"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="mr-auto text-base font-semibold tracking-tight sm:text-lg">
+                    {manga.title}
+                  </h2>
+                  <button
+                    type="button"
+                    className="themed-btn px-2.5 py-1 text-xs"
+                    onClick={() => setGlossaryFor(manga.seriesKey ?? mangaSeriesKey(manga.url))}
+                  >
+                    Glossary
+                  </button>
+                  <button
+                    type="button"
+                    className="themed-btn px-2.5 py-1 text-xs"
+                    disabled={!manga.prevUrl}
+                    onClick={() => {
+                      if (!manga.prevUrl) return;
+                      window.scrollTo({ top: 0 });
+                      handleUrl(manga.prevUrl, "manga");
+                    }}
+                  >
+                    ← Prev
+                  </button>
+                  <button
+                    type="button"
+                    className="themed-btn px-2.5 py-1 text-xs"
+                    disabled={!manga.nextUrl}
+                    onClick={() => {
+                      if (!manga.nextUrl) return;
+                      window.scrollTo({ top: 0 });
+                      handleUrl(manga.nextUrl, "manga");
+                    }}
+                  >
+                    Next →
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div
+                    className="flex overflow-hidden rounded-lg border"
+                    style={{ borderColor: "var(--surface-border)" }}
+                  >
+                    {(["webtoon", "paged"] as MangaLayout[]).map((l) => (
+                      <button
+                        key={l}
+                        type="button"
+                        className="px-2.5 py-1 capitalize transition"
+                        style={
+                          settings.mangaLayout === l
+                            ? { background: "var(--accent)", color: "#fff" }
+                            : { color: "var(--text-secondary)" }
+                        }
+                        onClick={() => update({ mangaLayout: l })}
+                      >
+                        {l}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div
+                    className="flex overflow-hidden rounded-lg border"
+                    style={{ borderColor: "var(--surface-border)" }}
+                  >
+                    {(
+                      [
+                        { id: "clean", label: "Clean" },
+                        { id: "subtle", label: "Subtle" },
+                        { id: "original", label: "Original" },
+                      ] as { id: OverlayStyle; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className="px-2.5 py-1 transition"
+                        style={
+                          settings.overlayStyle === opt.id
+                            ? { background: "var(--accent)", color: "#fff" }
+                            : { color: "var(--text-secondary)" }
+                        }
+                        onClick={() => update({ overlayStyle: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="ml-auto flex items-center gap-2">
+                    {translatingManga ? (
+                      <button type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={stopMangaWork}>
+                        Stop
+                      </button>
+                    ) : (
+                      <>
+                        {manga.pages.some((p) => p.status !== "done") && (
+                          <button
+                            type="button"
+                            className="themed-btn-primary px-2.5 py-1 text-xs"
+                            onClick={handleRetryFailedPages}
+                          >
+                            Translate remaining
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="themed-btn px-2.5 py-1 text-xs"
+                          onClick={handleRetranslateChapter}
+                        >
+                          ↻ Re-translate
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {mangaProgress && (
+                  <div className="flex items-center gap-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <div className="h-1.5 flex-1 overflow-hidden rounded-full" style={{ background: "var(--surface-muted)" }}>
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{ width: `${progressPct}%`, background: "var(--accent)" }}
+                      />
+                    </div>
+                    <span className="shrink-0 tabular-nums">
+                      Loaded {mangaProgress.downloaded}/{mangaProgress.total} · Translated{" "}
+                      {mangaProgress.translated}/{mangaProgress.total}
+                      {mangaProgress.failed > 0 ? ` · Failed ${mangaProgress.failed}` : ""}
+                      {translatingManga ? "…" : ""}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className={settings.mangaLayout === "webtoon" ? "mx-auto max-w-[820px] overflow-hidden rounded-lg shadow-md" : ""}>
+                {manga.pages.map((page) => (
+                  <MangaCanvas
+                    key={page.id}
+                    page={page}
+                    layout={settings.mangaLayout}
+                    overlayStyle={settings.overlayStyle}
+                    onBubbleChange={handleBubbleChange}
+                    onBubbleRemove={handleBubbleRemove}
+                    onBubbleAdd={handleBubbleAdd}
+                    onRetranslatePage={handleRetranslatePage}
+                  />
+                ))}
+              </div>
+
+              {(manga.prevUrl || manga.nextUrl) && (
+                <div className="mt-6 flex items-center justify-between px-1">
+                  <button
+                    type="button"
+                    className="themed-btn px-4 py-2 text-sm"
+                    disabled={!manga.prevUrl}
+                    onClick={() => {
+                      if (!manga.prevUrl) return;
+                      window.scrollTo({ top: 0 });
+                      handleUrl(manga.prevUrl, "manga");
+                    }}
+                  >
+                    ← Previous chapter
+                  </button>
+                  <button
+                    type="button"
+                    className="themed-btn-primary px-4 py-2 text-sm"
+                    disabled={!manga.nextUrl}
+                    onClick={() => {
+                      if (!manga.nextUrl) return;
+                      window.scrollTo({ top: 0 });
+                      handleUrl(manga.nextUrl, "manga");
+                    }}
+                  >
+                    Next chapter →
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {mode === "manga" && !manga && !loading && (
-            <p className="mx-auto max-w-4xl px-4 py-8 text-sm opacity-60">
-              Paste a manga page URL or upload a CBZ / image files above.
-            </p>
+            <div className="mx-auto max-w-2xl px-4 py-12">
+              <div className="themed-card space-y-4 rounded-2xl p-6 text-center shadow-sm">
+                <h2 className="text-lg font-semibold">Ready to translate manga &amp; webtoons</h2>
+                <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
+                  Paste a chapter URL (including <code>ts_reader</code> sites like kingofshojo) or drag &amp; drop a CBZ archive or images above.
+                </p>
+                {!activeProfile?.visionModel?.trim() && (
+                  <button
+                    type="button"
+                    className="themed-btn-primary px-4 py-2 text-sm"
+                    onClick={() => setSettingsOpen(true)}
+                  >
+                    Select a Vision / OCR model
+                  </button>
+                )}
+              </div>
+            </div>
           )}
         </main>
 
@@ -407,7 +951,7 @@ export default function App() {
           <button
             type="button"
             aria-label="Go to top"
-            className="fixed bottom-4 right-4 z-30 rounded-full border border-neutral-300 bg-white px-3 py-2 text-xs shadow-lg hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+            className="themed-card fixed bottom-5 right-5 z-30 rounded-full px-3.5 py-2 text-xs font-medium shadow-lg transition hover:scale-105"
             onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
           >
             ↑ Top

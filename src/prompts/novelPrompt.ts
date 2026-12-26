@@ -43,18 +43,21 @@ export function buildNovelUserPrompt(chunk: Paragraph[], startIndex: number): st
   return chunk.map((p, i) => `${startIndex + i + 1}. ${p.source}`).join("\n\n");
 }
 
+const ITEM_PREFIX_RE = /^(?:\[(\d+)\]|(\d+)[.)])\s*(.*)$/;
+
 export function parseNovelResponse(raw: string, chunk: Paragraph[]): string[] {
-  const lines = raw
+  const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, "");
+  const lines = cleaned
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   const items: string[] = [];
   let current: string | null = null;
   for (const line of lines) {
-    const m = line.match(/^\d+\.\s*(.*)$/);
+    const m = line.match(ITEM_PREFIX_RE);
     if (m) {
       if (current !== null) items.push(current.trim());
-      current = m[1];
+      current = m[3];
     } else if (current !== null) {
       current += " " + line;
     }

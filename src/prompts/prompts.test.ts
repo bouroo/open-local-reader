@@ -20,6 +20,13 @@ describe("parseNovelResponse", () => {
     ]);
   });
 
+  test("strips reasoning tags and accepts flexible numbering", () => {
+    expect(parseNovelResponse("<think>draft</think>\nSure:\n1) one\n[2] two", chunk)).toEqual([
+      "one",
+      "two",
+    ]);
+  });
+
   test("throws on count mismatch", () => {
     expect(() => parseNovelResponse("1. only one", chunk)).toThrow("Translation count mismatch");
   });
@@ -47,6 +54,35 @@ describe("normalizeBubbles", () => {
     expect(b.box).toEqual({ x: 200, y: 200, w: 200, h: 400 });
     expect(b.background).toBe("#ffffff");
     expect(b.translation).toBe("สวัสดี");
+    expect(b.shape).toBe("rounded");
+  });
+
+  test("preserves valid shape and text_color and orders top-to-bottom", () => {
+    const raw: VlmBubble[] = [
+      {
+        box: [500, 100, 650, 400],
+        text: "bottom",
+        translation: "ล่าง",
+        background: "#111111",
+        text_color: "#ffffff",
+        shape: "rect",
+        is_sfx: false,
+      },
+      {
+        box: [100, 100, 250, 400],
+        text: "top",
+        translation: "บน",
+        background: "#ffffff",
+        shape: "ellipse",
+        is_sfx: false,
+      },
+    ];
+    const out = normalizeBubbles(raw, 800, 1500);
+    expect(out[0].source).toBe("top");
+    expect(out[0].shape).toBe("ellipse");
+    expect(out[1].source).toBe("bottom");
+    expect(out[1].shape).toBe("rect");
+    expect(out[1].textColor).toBe("#ffffff");
   });
 
   test("clamps to image bounds", () => {
@@ -65,3 +101,4 @@ describe("normalizeBubbles", () => {
     expect(normalizeBubbles(raw, 1000, 1000)).toEqual([]);
   });
 });
+

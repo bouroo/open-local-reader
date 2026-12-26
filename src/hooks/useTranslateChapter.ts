@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Chapter, Paragraph, Profile, Settings } from "@/types";
-import { chatText } from "@/services/llmClient";
+import { chatText, isFatalLlmError } from "@/services/llmClient";
 import { buildNovelSystemPrompt, buildNovelUserPrompt, parseNovelResponse } from "@/prompts/novelPrompt";
 import { loadGlossary, putChapter } from "@/services/storage";
 import { errorMessage } from "@/utils/errorMessage";
+import { mapLimit } from "@/utils/mapLimit";
 
-const MAX_CHUNK_PARAGRAPHS = 25;
-const MAX_CHUNK_CHARS = 6000;
+const MAX_CHUNK_PARAGRAPHS = 20;
+const MAX_CHUNK_CHARS = 5000;
 
 interface PendingEntry {
   index: number;
@@ -33,6 +34,34 @@ function chunkPending(entries: PendingEntry[]): PendingEntry[][] {
   return chunks;
 }
 
+async function translateChunkWithFallback(
+  profile: Profile,
+  system: string,
+  items: Paragraph[],
+  signal: AbortSignal,
+): Promise<string[]> {
+  const raw = await chatText(
+    profile,
+    [
+      { role: "system", content: system },
+      { role: "user", content: buildNovelUserPrompt(items, 0) },
+    ],
+    { signal },
+  );
+  try {
+    return parseNovelResponse(raw, items);
+  } catch (err) {
+    if (items.length <= 1 || !(err instanceof Error) || err.message !== "Translation count mismatch") {
+      throw err;
+    }
+    // Split mismatched chunk in half and translate each side for reliable alignment.
+    const mid = Math.ceil(items.length / 2);
+    const left = await translateChunkWithFallback(profile, system, items.slice(0, mid), signal);
+    const right = await translateChunkWithFallback(profile, system, items.slice(mid), signal);
+    return [...left, ...right];
+  }
+}
+
 export function useTranslateChapter(
   chapter: Chapter | null,
   settings: Settings,
@@ -46,6 +75,7 @@ export function useTranslateChapter(
   const forceRef = useRef(false);
   const chapterRef = useRef<Chapter | null>(chapter);
   const onChangeRef = useRef(onChange);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     chapterRef.current = chapter;
@@ -69,7 +99,9 @@ export function useTranslateChapter(
     if (pending.length === 0 || !profile) return;
 
     const controller = new AbortController();
+    abortRef.current = controller;
     let cancelled = false;
+    let fatalError: string | null = null;
     const glossary = loadGlossary(startChapter.seriesKey).entries;
     const system = buildNovelSystemPrompt(
       settings.sourceLanguage,
@@ -86,34 +118,41 @@ export function useTranslateChapter(
       setTranslating(true);
       if (force) onChangeRef.current(startChapter);
       try {
-        for (const chunk of chunkPending(pending)) {
-          if (controller.signal.aborted) return;
+        const chunks = chunkPending(pending);
+        const concurrency = Math.max(1, Math.min(4, settings.concurrency || 2));
+        await mapLimit(chunks, concurrency, async (chunk) => {
+          if (controller.signal.aborted || fatalError) return;
           const items = chunk.map((entry) => entry.paragraph);
-          const raw = await chatText(
-            profile,
-            [
-              { role: "system", content: system },
-              { role: "user", content: buildNovelUserPrompt(items, 0) },
-            ],
-            { signal: controller.signal },
-          );
-          const translated = parseNovelResponse(raw, items);
-          const byIndex = new Map(chunk.map((entry, i) => [entry.index, translated[i]]));
-          working = {
-            ...working,
-            paragraphs: working.paragraphs.map((p, i) => {
-              const t = byIndex.get(i);
-              return t === undefined ? p : { ...p, translation: t };
-            }),
-          };
-          onChangeRef.current(working);
-        }
+          try {
+            const translated = await translateChunkWithFallback(profile, system, items, controller.signal);
+            if (controller.signal.aborted) return;
+            const byIndex = new Map(chunk.map((entry, i) => [entry.index, translated[i]]));
+            working = {
+              ...working,
+              paragraphs: working.paragraphs.map((p, i) => {
+                const t = byIndex.get(i);
+                return t === undefined ? p : { ...p, translation: t };
+              }),
+            };
+            onChangeRef.current(working);
+            void putChapter(working);
+          } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") return;
+            const msg = errorMessage(err);
+            setError(msg);
+            if (isFatalLlmError(err)) {
+              fatalError = msg;
+              controller.abort();
+            }
+          }
+        });
         if (!controller.signal.aborted) await putChapter(working);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         setError(errorMessage(err));
       } finally {
-        if (!controller.signal.aborted) setTranslating(false);
+        if (abortRef.current === controller) abortRef.current = null;
+        if (!cancelled) setTranslating(false);
       }
     };
 
@@ -130,9 +169,14 @@ export function useTranslateChapter(
     profile,
     settings.sourceLanguage,
     settings.targetLanguage,
+    settings.concurrency,
   ]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const cancel = useCallback(() => {
+    abortRef.current?.abort();
+    setTranslating(false);
+  }, []);
   const retranslate = useCallback(() => {
     forceRef.current = true;
     setForceToken((n) => n + 1);
@@ -142,7 +186,10 @@ export function useTranslateChapter(
     ? chapter.paragraphs.filter((p) => p.translation !== undefined).length
     : 0;
   const derivedError =
-    error ?? (!profile && total > translatedCount ? "Add an API profile in Settings to translate this chapter." : null);
+    error ??
+    (!profile && total > translatedCount
+      ? "Add an API profile in Settings to translate this chapter."
+      : null);
 
-  return { translating, error: derivedError, translatedCount, total, retry, retranslate };
+  return { translating, error: derivedError, translatedCount, total, retry, cancel, retranslate };
 }

@@ -16,6 +16,10 @@ export const DEFAULT_SETTINGS: Settings = {
   fontFamily: "serif",
   viewMode: "bilingual",
   mangaUrlKeywords: ["manga", "toon"],
+  concurrency: 2,
+  visionMaxDimension: 1600,
+  mangaLayout: "webtoon",
+  overlayStyle: "clean",
 };
 
 export function loadSettings(): Settings {
@@ -23,13 +27,34 @@ export function loadSettings(): Settings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS, mangaUrlKeywords: [...DEFAULT_SETTINGS.mangaUrlKeywords] };
     const parsed = JSON.parse(raw) as Partial<Settings>;
-    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    const merged: Settings = { ...DEFAULT_SETTINGS, ...parsed };
     if (!Array.isArray(merged.mangaUrlKeywords)) {
       merged.mangaUrlKeywords = [...DEFAULT_SETTINGS.mangaUrlKeywords];
     }
+    if (typeof merged.concurrency !== "number" || !Number.isFinite(merged.concurrency)) {
+      merged.concurrency = DEFAULT_SETTINGS.concurrency;
+    } else {
+      merged.concurrency = Math.max(1, Math.min(4, Math.round(merged.concurrency)));
+    }
+    if (typeof merged.visionMaxDimension !== "number" || !Number.isFinite(merged.visionMaxDimension)) {
+      merged.visionMaxDimension = DEFAULT_SETTINGS.visionMaxDimension;
+    }
+    if (merged.mangaLayout !== "webtoon" && merged.mangaLayout !== "paged") {
+      merged.mangaLayout = DEFAULT_SETTINGS.mangaLayout;
+    }
+    if (
+      merged.overlayStyle !== "clean" &&
+      merged.overlayStyle !== "subtle" &&
+      merged.overlayStyle !== "original"
+    ) {
+      merged.overlayStyle = DEFAULT_SETTINGS.overlayStyle;
+    }
+    if (!Array.isArray(merged.profiles)) {
+      merged.profiles = [];
+    }
     return merged;
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, mangaUrlKeywords: [...DEFAULT_SETTINGS.mangaUrlKeywords] };
   }
 }
 

@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { Bubble, MangaPage } from "@/types";
+import type { Bubble, MangaLayout, MangaPage, OverlayStyle } from "@/types";
 import { renderPage } from "@/services/mangaPipeline";
 import MangaEditor from "./MangaEditor";
 
 interface Props {
   page: MangaPage;
+  layout: MangaLayout;
+  overlayStyle: OverlayStyle;
   onBubbleChange: (bubble: Bubble, pageId: string) => void;
+  onBubbleRemove: (bubbleId: string, pageId: string) => void;
+  onBubbleAdd: (bubble: Bubble, pageId: string) => void;
+  onRetranslatePage?: (pageId: string) => void;
 }
 
 interface DragState {
@@ -19,13 +24,22 @@ interface DragState {
   mode: "move" | "resize";
 }
 
-export default function MangaCanvas({ page, onBubbleChange }: Props) {
+export default function MangaCanvas({
+  page,
+  layout,
+  overlayStyle,
+  onBubbleChange,
+  onBubbleRemove,
+  onBubbleAdd,
+  onRetranslatePage,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const movedRef = useRef(false);
-  const [imageReady, setImageReady] = useState(false);
-  const [showOriginal, setShowOriginal] = useState(false);
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const imageReady = loadedUrl === page.imageUrl;
+  const [pageShowOriginal, setPageShowOriginal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [draftBoxes, setDraftBoxes] = useState<Record<string, Bubble["box"]>>({});
@@ -36,7 +50,7 @@ export default function MangaCanvas({ page, onBubbleChange }: Props) {
     img.onload = () => {
       if (cancelled) return;
       imgRef.current = img;
-      setImageReady(true);
+      setLoadedUrl(page.imageUrl);
     };
     img.src = page.imageUrl;
     return () => {
@@ -51,8 +65,13 @@ export default function MangaCanvas({ page, onBubbleChange }: Props) {
       ...page,
       bubbles: page.bubbles.map((b) => ({ ...b, box: draftBoxes[b.id] ?? b.box })),
     };
-    renderPage(canvas, previewPage, { showOriginal }, imgRef.current ?? undefined);
-  }, [page, showOriginal, draftBoxes, imageReady]);
+    renderPage(
+      canvas,
+      previewPage,
+      { showOriginal: pageShowOriginal, overlayStyle },
+      imgRef.current ?? undefined,
+    );
+  }, [page, pageShowOriginal, overlayStyle, draftBoxes, imageReady]);
 
   function handlePointerDown(e: React.PointerEvent, b: Bubble, mode: DragState["mode"]) {
     e.stopPropagation();
@@ -77,15 +96,15 @@ export default function MangaCanvas({ page, onBubbleChange }: Props) {
     const scale = page.width / rect.width;
     const dx = (e.clientX - drag.startX) * scale;
     const dy = (e.clientY - drag.startY) * scale;
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) movedRef.current = true;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) movedRef.current = true;
     let box: Bubble["box"];
     if (drag.mode === "move") {
       const x = Math.max(0, Math.min(page.width - drag.origW, drag.origX + dx));
       const y = Math.max(0, Math.min(page.height - drag.origH, drag.origY + dy));
       box = { x, y, w: drag.origW, h: drag.origH };
     } else {
-      const w = Math.max(16, Math.min(page.width - drag.origX, drag.origW + dx));
-      const h = Math.max(16, Math.min(page.height - drag.origY, drag.origH + dy));
+      const w = Math.max(20, Math.min(page.width - drag.origX, drag.origW + dx));
+      const h = Math.max(20, Math.min(page.height - drag.origY, drag.origH + dy));
       box = { x: drag.origX, y: drag.origY, w, h };
     }
     setDraftBoxes((prev) => ({ ...prev, [drag.bubbleId]: box }));
@@ -100,32 +119,162 @@ export default function MangaCanvas({ page, onBubbleChange }: Props) {
     setDrag(null);
   }
 
+  function addNewBubble() {
+    const id = `b-manual-${Date.now()}`;
+    const w = Math.round(page.width * 0.28);
+    const h = Math.round(Math.min(page.height * 0.14, 160));
+    const bubble: Bubble = {
+      id,
+      box: {
+        x: Math.round((page.width - w) / 2),
+        y: Math.round(page.height * 0.18),
+        w,
+        h,
+      },
+      source: "",
+      translation: "New text",
+      background: "#ffffff",
+      shape: "ellipse",
+      fontSize: 18,
+      isSfx: false,
+    };
+    onBubbleAdd(bubble, page.id);
+    setEditingId(id);
+  }
+
   const editing = editingId ? page.bubbles.find((b) => b.id === editingId) ?? null : null;
+  const isWebtoon = layout === "webtoon";
+  const statusLabel =
+    page.status === "translating"
+      ? "Translating…"
+      : page.status === "error"
+        ? page.error || "Failed"
+        : null;
 
   return (
-    <div className="mb-6">
-      <div className="mb-1 flex items-center justify-between text-xs opacity-70">
-        <span>Page {page.index + 1}</span>
-        <label className="flex items-center gap-1">
-          <input
-            type="checkbox"
-            checked={showOriginal}
-            onChange={(e) => setShowOriginal(e.target.checked)}
-          />
-          Show original
-        </label>
-      </div>
-      <div ref={wrapperRef} className="relative w-full select-none">
+    <div className={`group relative ${isWebtoon ? "mb-0" : "mb-6"}`}>
+      {!isWebtoon && (
+        <div
+          className="mb-1.5 flex flex-wrap items-center gap-2 text-xs"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          <span className="font-medium">Page {page.index + 1}</span>
+          {page.bubbles.length > 0 && (
+            <span className="rounded px-1.5 py-0.5 text-[11px]" style={{ background: "var(--surface-muted)" }}>
+              {page.bubbles.length} {page.bubbles.length === 1 ? "bubble" : "bubbles"}
+            </span>
+          )}
+          {statusLabel && (
+            <span
+              className="rounded px-1.5 py-0.5 text-[11px]"
+              style={{
+                background: page.status === "error" ? "var(--danger-bg)" : "var(--accent-soft)",
+                color: page.status === "error" ? "var(--danger-text)" : "var(--accent)",
+              }}
+            >
+              {statusLabel}
+            </span>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            <button type="button" className="themed-btn px-2 py-0.5 text-[11px]" onClick={addNewBubble}>
+              + Bubble
+            </button>
+            {onRetranslatePage && (
+              <button
+                type="button"
+                className="themed-btn px-2 py-0.5 text-[11px]"
+                disabled={page.status === "translating"}
+                onClick={() => onRetranslatePage(page.id)}
+              >
+                ↻ Re-translate
+              </button>
+            )}
+            <label className="flex cursor-pointer items-center gap-1 text-[11px]">
+              <input
+                type="checkbox"
+                checked={pageShowOriginal}
+                onChange={(e) => setPageShowOriginal(e.target.checked)}
+              />
+              Original
+            </label>
+          </div>
+        </div>
+      )}
+
+      <div ref={wrapperRef} className="relative w-full select-none overflow-hidden">
         <canvas ref={canvasRef} className="block h-auto w-full" />
+
+        {isWebtoon && (
+          <div className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+            <span className="pointer-events-auto rounded-md bg-black/65 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
+              #{page.index + 1}
+              {page.bubbles.length > 0 ? ` · ${page.bubbles.length}` : ""}
+            </span>
+            <button
+              type="button"
+              className="pointer-events-auto rounded-md bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm hover:bg-black/85"
+              onClick={() => setPageShowOriginal((v) => !v)}
+            >
+              {pageShowOriginal ? "Translated" : "Orig"}
+            </button>
+            <button
+              type="button"
+              className="pointer-events-auto rounded-md bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm hover:bg-black/85"
+              onClick={addNewBubble}
+            >
+              +
+            </button>
+            {onRetranslatePage && (
+              <button
+                type="button"
+                className="pointer-events-auto rounded-md bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm hover:bg-black/85 disabled:opacity-50"
+                disabled={page.status === "translating"}
+                onClick={() => onRetranslatePage(page.id)}
+              >
+                ↻
+              </button>
+            )}
+          </div>
+        )}
+
+        {isWebtoon && statusLabel && (
+          <div className="absolute right-2 top-2 z-10 flex items-center gap-1.5">
+            <span
+              className="rounded-md px-2 py-0.5 text-[11px] font-medium shadow backdrop-blur-sm"
+              style={{
+                background: page.status === "error" ? "rgba(153,27,27,0.88)" : "rgba(15,23,42,0.72)",
+                color: "#ffffff",
+              }}
+            >
+              {statusLabel}
+            </span>
+            {page.status === "error" && onRetranslatePage && (
+              <button
+                type="button"
+                className="rounded-md bg-white/90 px-2 py-0.5 text-[11px] font-medium text-neutral-900 shadow hover:bg-white"
+                onClick={() => onRetranslatePage(page.id)}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+
         {page.bubbles.map((b) => {
           const box = draftBoxes[b.id] ?? b.box;
+          const isSelected = editingId === b.id;
           return (
             <div
               key={b.id}
               role="button"
               tabIndex={0}
-              aria-label={`Edit bubble: ${b.source}`}
-              className="absolute cursor-move border border-transparent hover:border-dashed hover:border-blue-500"
+              title={b.source ? `${b.source}\n(Click to edit, drag to move)` : "Click to edit, drag to move"}
+              aria-label={`Edit bubble: ${b.source || b.translation || b.id}`}
+              className={`group/bubble absolute cursor-move rounded transition ${
+                isSelected
+                  ? "border-2 border-blue-500 bg-blue-500/5"
+                  : "border border-transparent hover:border-dashed hover:border-blue-400"
+              }`}
               style={{
                 left: `${(box.x / page.width) * 100}%`,
                 top: `${(box.y / page.height) * 100}%`,
@@ -143,7 +292,9 @@ export default function MangaCanvas({ page, onBubbleChange }: Props) {
               }}
             >
               <span
-                className="absolute -bottom-2 -right-2 h-4 w-4 cursor-se-resize rounded bg-blue-500 opacity-0 hover:opacity-100"
+                className={`absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-se-resize rounded-sm bg-blue-500 shadow transition ${
+                  isSelected ? "opacity-100" : "opacity-0 group-hover/bubble:opacity-90"
+                }`}
                 onPointerDown={(e) => handlePointerDown(e, b, "resize")}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
@@ -152,13 +303,16 @@ export default function MangaCanvas({ page, onBubbleChange }: Props) {
           );
         })}
       </div>
+
       {editing && (
-        <div className="mt-2 max-w-xl">
+        <div className="my-2 max-w-xl px-2">
           <MangaEditor
+            key={editing.id}
             bubble={editing}
             onCancel={() => setEditingId(null)}
             onSave={(updated) => {
               if (updated) onBubbleChange(updated, page.id);
+              else onBubbleRemove(editing.id, page.id);
               setEditingId(null);
             }}
           />

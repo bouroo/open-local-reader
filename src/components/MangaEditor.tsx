@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { Bubble } from "@/types";
+import { useEffect, useState } from "react";
+import type { Bubble, BubbleBgMode, BubbleShape } from "@/types";
 
 interface Props {
   bubble: Bubble;
@@ -10,24 +10,106 @@ interface Props {
 export default function MangaEditor({ bubble, onSave, onCancel }: Props) {
   const [draft, setDraft] = useState<Bubble>(bubble);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+
   return (
-    <div className="rounded border border-neutral-300 bg-white p-3 text-sm text-neutral-900 shadow-lg dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
-      <label className="mb-2 block">
-        <span className="text-xs opacity-70">Translation</span>
+    <div
+      className="themed-card rounded-xl p-3.5 text-sm shadow-xl"
+      role="region"
+      aria-label="Edit bubble"
+    >
+      {draft.source && (
+        <div
+          className="mb-2.5 rounded-lg border px-2.5 py-1.5 text-xs"
+          style={{
+            background: "var(--surface-bg)",
+            borderColor: "var(--surface-border)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <span className="font-medium uppercase tracking-wide opacity-70">Original: </span>
+          <span style={{ color: "var(--text-primary)" }}>{draft.source}</span>
+        </div>
+      )}
+
+      <label className="mb-2.5 block">
+        <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+          Translation
+        </span>
         <textarea
-          className="mt-1 w-full rounded border border-neutral-300 bg-transparent p-1 text-sm"
+          className="themed-input mt-1 w-full p-2 text-sm"
           rows={3}
+          autoFocus
           value={draft.translation ?? ""}
           onChange={(e) => setDraft({ ...draft, translation: e.target.value })}
         />
       </label>
-      <div className="grid grid-cols-5 gap-2">
+
+      <div className="mb-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <label className="block">
+          <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>Shape</span>
+          <select
+            className="themed-input mt-1 w-full px-2 py-1 text-xs"
+            value={draft.isSfx ? "sfx" : draft.shape ?? "rounded"}
+            onChange={(e) => {
+              const shape = e.target.value as BubbleShape;
+              setDraft({ ...draft, shape, isSfx: shape === "sfx", userEdited: true });
+            }}
+          >
+            <option value="ellipse">Ellipse (speech)</option>
+            <option value="rounded">Rounded (ornate)</option>
+            <option value="rect">Rectangle (narration)</option>
+            <option value="sfx">SFX (no box)</option>
+          </select>
+        </label>
+
+        <label className="block">
+          <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>Backdrop</span>
+          <select
+            className="themed-input mt-1 w-full px-2 py-1 text-xs"
+            value={draft.bgMode ?? "auto"}
+            onChange={(e) => {
+              const val = e.target.value;
+              setDraft({
+                ...draft,
+                bgMode: val === "auto" ? undefined : (val as BubbleBgMode),
+                userEdited: val !== "auto",
+              });
+            }}
+          >
+            <option value="auto">Auto (sampled)</option>
+            <option value="solid">Solid fill</option>
+            <option value="frosted">Soft frosted</option>
+            <option value="none">None (outline only)</option>
+          </select>
+        </label>
+
+        <label className="block">
+          <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>Font size</span>
+          <input
+            type="number"
+            min={8}
+            max={96}
+            className="themed-input mt-1 w-full px-2 py-1 text-xs"
+            value={draft.fontSize}
+            onChange={(e) => setDraft({ ...draft, fontSize: Math.max(8, Number(e.target.value) || 14) })}
+          />
+        </label>
+      </div>
+
+      <div className="mb-2.5 grid grid-cols-4 gap-2">
         {(["x", "y", "w", "h"] as const).map((key) => (
           <label key={key} className="block">
-            <span className="text-xs opacity-70">{key}</span>
+            <span className="text-[11px] uppercase" style={{ color: "var(--text-secondary)" }}>{key}</span>
             <input
               type="number"
-              className="mt-1 w-full rounded border border-neutral-300 bg-transparent p-1 text-xs"
+              className="themed-input mt-1 w-full px-2 py-1 text-xs"
               value={Math.round(draft.box[key])}
               onChange={(e) =>
                 setDraft({ ...draft, box: { ...draft.box, [key]: Number(e.target.value) || 0 } })
@@ -35,52 +117,54 @@ export default function MangaEditor({ bubble, onSave, onCancel }: Props) {
             />
           </label>
         ))}
-        <label className="block">
-          <span className="text-xs opacity-70">size</span>
-          <input
-            type="number"
-            className="mt-1 w-full rounded border border-neutral-300 bg-transparent p-1 text-xs"
-            value={draft.fontSize}
-            onChange={(e) => setDraft({ ...draft, fontSize: Number(e.target.value) || 14 })}
-          />
-        </label>
       </div>
-      <div className="mt-2 flex items-center gap-3">
-        <label className="flex items-center gap-1">
-          <span className="text-xs opacity-70">bg</span>
+
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <label className="flex items-center gap-1.5">
+          <span style={{ color: "var(--text-secondary)" }}>Fill</span>
           <input
             type="color"
+            className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent"
             value={draft.background}
-            onChange={(e) => setDraft({ ...draft, background: e.target.value })}
+            onChange={(e) => setDraft({ ...draft, background: e.target.value, userEdited: true })}
           />
         </label>
-        <label className="flex items-center gap-1 text-xs">
+        <label className="flex items-center gap-1.5">
+          <span style={{ color: "var(--text-secondary)" }}>Text</span>
+          <input
+            type="color"
+            className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent"
+            value={draft.textColor ?? "#161616"}
+            onChange={(e) => setDraft({ ...draft, textColor: e.target.value })}
+          />
+        </label>
+        <label className="flex items-center gap-1.5">
           <input
             type="checkbox"
             checked={draft.isSfx}
-            onChange={(e) => setDraft({ ...draft, isSfx: e.target.checked })}
+            onChange={(e) =>
+              setDraft({
+                ...draft,
+                isSfx: e.target.checked,
+                shape: e.target.checked ? "sfx" : draft.shape === "sfx" ? "rounded" : draft.shape,
+              })
+            }
           />
           SFX
         </label>
       </div>
-      <div className="mt-3 flex gap-2">
-        <button
-          type="button"
-          className="rounded bg-blue-600 px-3 py-1 text-white hover:bg-blue-500"
-          onClick={() => onSave(draft)}
-        >
+
+      <div className="mt-3 flex items-center gap-2 border-t pt-3" style={{ borderColor: "var(--surface-border)" }}>
+        <button type="button" className="themed-btn-primary px-3 py-1.5 text-xs" onClick={() => onSave(draft)}>
           Save
         </button>
-        <button
-          type="button"
-          className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          onClick={onCancel}
-        >
+        <button type="button" className="themed-btn px-3 py-1.5 text-xs" onClick={onCancel}>
           Cancel
         </button>
         <button
           type="button"
-          className="ml-auto rounded px-3 py-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+          className="ml-auto rounded-lg px-3 py-1.5 text-xs font-medium transition hover:opacity-80"
+          style={{ color: "var(--danger-text)", background: "var(--danger-bg)" }}
           onClick={() => onSave(null)}
         >
           Remove

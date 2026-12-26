@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { GlossaryEntry } from "@/types";
 import { loadGlossary, saveGlossary } from "@/services/storage";
 
@@ -11,6 +11,14 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
   const [entries, setEntries] = useState<GlossaryEntry[]>(() => loadGlossary(seriesKey).entries);
   const listRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   function commit(next: GlossaryEntry[]) {
     setEntries(next);
     saveGlossary({ seriesKey, entries: next });
@@ -21,71 +29,89 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
   }
 
   return (
-    <aside className="fixed right-0 top-0 z-40 flex h-full w-full max-w-md flex-col border-l border-neutral-300 bg-white p-4 shadow-xl dark:border-neutral-700 dark:bg-neutral-900">
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-base font-semibold">Glossary</h2>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
-            onClick={() => listRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
-          >
-            Top
-          </button>
-          <button
-            type="button"
-            className="rounded px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
-            onClick={onClose}
-          >
-            Close
-          </button>
-        </div>
-      </div>
-      <p className="mb-3 text-xs opacity-70">
-        Series: {seriesKey}. Names and terms are applied on the next translation.
-      </p>
-      <div ref={listRef} className="flex-1 space-y-2 overflow-auto">
-        {entries.map((entry, i) => (
-          <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-1">
-            <input
-              aria-label="Source term"
-              placeholder="Source"
-              className="rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-              value={entry.source}
-              onChange={(e) => updateEntry(i, { source: e.target.value })}
-            />
-            <input
-              aria-label="Target term"
-              placeholder="Target"
-              className="rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-              value={entry.target}
-              onChange={(e) => updateEntry(i, { target: e.target.value })}
-            />
+    <div className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[1px]" onClick={onClose}>
+      <aside
+        className="flex h-full w-full max-w-md flex-col border-l p-4 shadow-2xl"
+        style={{ background: "var(--surface-card)", borderColor: "var(--surface-border)" }}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Glossary"
+      >
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="text-base font-semibold">Glossary</h2>
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              aria-label="Delete entry"
-              className="rounded px-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-              onClick={() => commit(entries.filter((_, idx) => idx !== i))}
+              className="themed-btn px-2 py-1 text-xs"
+              onClick={() => listRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
             >
-              ×
+              Top
             </button>
-            <input
-              aria-label="Note"
-              placeholder="Note (optional)"
-              className="col-span-2 rounded border border-neutral-300 bg-transparent px-2 py-1 text-xs"
-              value={entry.note ?? ""}
-              onChange={(e) => updateEntry(i, { note: e.target.value || undefined })}
-            />
+            <button type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={onClose}>
+              Close
+            </button>
           </div>
-        ))}
-      </div>
-      <button
-        type="button"
-        className="mt-3 rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-500"
-        onClick={() => commit([...entries, { source: "", target: "" }])}
-      >
-        Add entry
-      </button>
-    </aside>
+        </div>
+        <p className="mb-3 truncate text-xs" style={{ color: "var(--text-secondary)" }}>
+          Series: <span className="font-mono">{seriesKey}</span> — applied on the next translation.
+        </p>
+        <div ref={listRef} className="flex-1 space-y-2.5 overflow-auto pr-1">
+          {entries.length === 0 && (
+            <div
+              className="rounded-lg border border-dashed p-4 text-center text-xs"
+              style={{ borderColor: "var(--surface-border)", color: "var(--text-secondary)" }}
+            >
+              No glossary terms yet. Add character names, places, or honorifics to keep translations consistent across chapters.
+            </div>
+          )}
+          {entries.map((entry, i) => (
+            <div
+              key={i}
+              className="grid grid-cols-[1fr_1fr_auto] gap-1.5 rounded-lg border p-2"
+              style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}
+            >
+              <input
+                aria-label="Source term"
+                placeholder="Source"
+                className="themed-input px-2 py-1 text-xs"
+                value={entry.source}
+                onChange={(e) => updateEntry(i, { source: e.target.value })}
+              />
+              <input
+                aria-label="Target term"
+                placeholder="Target"
+                className="themed-input px-2 py-1 text-xs"
+                value={entry.target}
+                onChange={(e) => updateEntry(i, { target: e.target.value })}
+              />
+              <button
+                type="button"
+                aria-label="Delete entry"
+                className="rounded px-2 text-sm transition hover:opacity-80"
+                style={{ color: "var(--danger-text)" }}
+                onClick={() => commit(entries.filter((_, idx) => idx !== i))}
+              >
+                ×
+              </button>
+              <input
+                aria-label="Note"
+                placeholder="Note / gender / tone (optional)"
+                className="themed-input col-span-3 px-2 py-1 text-[11px]"
+                value={entry.note ?? ""}
+                onChange={(e) => updateEntry(i, { note: e.target.value || undefined })}
+              />
+            </div>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="themed-btn-primary mt-3 py-2 text-sm"
+          onClick={() => commit([...entries, { source: "", target: "" }])}
+        >
+          + Add term
+        </button>
+      </aside>
+    </div>
   );
 }

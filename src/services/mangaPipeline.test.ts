@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fitText, isNativeVisionImageType } from "./mangaPipeline";
+import { fitText, isMangaHtml, isNativeVisionImageType, mangaSeriesKey } from "./mangaPipeline";
 
 function fakeCtx(): CanvasRenderingContext2D {
   const ctx = {
@@ -29,6 +29,7 @@ describe("fitText", () => {
     expect(result.lines.length).toBeGreaterThan(1);
     expect(result.lines.join("")).toBe("สวัสดีครับยินดีต้อนรับสู่โลกใหม่");
     expect(result.size).toBeLessThanOrEqual(16);
+    expect(result.lineHeight).toBeGreaterThan(result.size * 1.25);
   });
 
   test("wraps space-separated words", () => {
@@ -45,3 +46,22 @@ describe("fitText", () => {
     expect(result.size).toBeGreaterThanOrEqual(8);
   });
 });
+
+describe("isMangaHtml & mangaSeriesKey", () => {
+  test("detects ts_reader non-novel pages like kingofshojo", () => {
+    const html = `<script>ts_reader.run({"is_novel":false,"sources":[{"source":"Server 1","images":["https://cdn.example.com/1.webp"]}]});</script>`;
+    expect(isMangaHtml(html, "https://kingofshojo.com/this-is-how-revenge-is-done-chapter-40/")).toBe(true);
+    const novelHtml = `<script>ts_reader.run({"is_novel":true,"sources":[{"source":"Server 1","images":["https://cdn.example.com/1.webp"]}]});</script>`;
+    expect(isMangaHtml(novelHtml, "https://example.com/novel-chapter-1/")).toBe(false);
+  });
+
+  test("derives consistent series key across chapter numbers", () => {
+    expect(mangaSeriesKey("https://kingofshojo.com/this-is-how-revenge-is-done-chapter-40/")).toBe(
+      "kingofshojo.com/this-is-how-revenge-is-done",
+    );
+    expect(mangaSeriesKey("https://kingofshojo.com/this-is-how-revenge-is-done-chapter-41/")).toBe(
+      "kingofshojo.com/this-is-how-revenge-is-done",
+    );
+  });
+});
+

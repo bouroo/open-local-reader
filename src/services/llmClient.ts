@@ -1,5 +1,6 @@
-import type { LlmError, Profile } from "@/types";
+import type { LlmError, ModelInfo, Profile } from "@/types";
 import { localAddressSpace, localBlockedMessage } from "@/utils/localEndpoint";
+import { parseModelInfo } from "@/utils/modelCapabilities";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -11,25 +12,128 @@ export type ContentPart =
   | { type: "image_url"; image_url: { url: string } };
 
 const RELAY_PATH = "/api/llm";
+const RESPONSE_FORMAT_RE = /response_format|json_object|json schema|structured.?output|not supported.*format/i;
+const VISION_UNSUPPORTED_RE =
+  /(no vision|text[- ]only|image_url|multimodal|modalit(?:y|ies)|content.*must be a string|invalid content type|(?:does not support|not support|unsupported|cannot process).*(?:image|vision)|(?:image|vision).*(?:not supported|unsupported|not allowed|disabled|required))/i;
 
 function networkError(endpoint: string): LlmError {
   return {
     status: 0,
-    message: `Could not reach ${endpoint} — check the URL, CORS, and whether the endpoint is reachable from this origin`,
+    code: "network",
+    message: `Could not reach ${endpoint} — check the URL, CORS, and whether the endpoint is reachable from this origin.`,
   };
 }
 
-async function errorFromResponse(res: Response): Promise<LlmError> {
-  let message = res.statusText;
-  try {
-    const body = (await res.json()) as { error?: string | { message?: string }; message?: string };
-    if (typeof body.error === "string") message = body.error;
-    else if (body.error?.message) message = body.error.message;
-    else if (typeof body.message === "string") message = body.message;
-  } catch {
-    // body was not JSON; keep statusText
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+function extractDetailMessage(detail: unknown): string | null {
+  if (typeof detail === "string" && detail.trim()) return detail.trim();
+  if (Array.isArray(detail) && detail.length > 0) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object" && "msg" in item && typeof item.msg === "string") {
+          return item.msg;
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join("; ");
   }
-  return { status: res.status, message };
+  return null;
+}
+
+export async function errorFromResponse(res: Response, context: "text" | "vision" | "models" = "text"): Promise<LlmError> {
+  let rawText = "";
+  try {
+    rawText = await res.text();
+  } catch {
+    rawText = "";
+  }
+
+  let message = "";
+  if (rawText.trim()) {
+    try {
+      const body = JSON.parse(rawText) as {
+        error?: string | { message?: string; code?: string | number };
+        message?: string;
+        detail?: unknown;
+      };
+      if (typeof body.error === "string" && body.error.trim()) message = body.error.trim();
+      else if (body.error && typeof body.error === "object" && typeof body.error.message === "string" && body.error.message.trim()) {
+        message = body.error.message.trim();
+      } else if (typeof body.message === "string" && body.message.trim()) {
+        message = body.message.trim();
+      } else {
+        const detail = extractDetailMessage(body.detail);
+        if (detail) message = detail;
+      }
+    } catch {
+      const snippet = rawText.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+      if (snippet) message = snippet.slice(0, 280);
+    }
+  }
+
+  if (!message) {
+    message = res.statusText?.trim() || `HTTP ${res.status}`;
+  }
+
+  let code: LlmError["code"];
+  if (res.status === 401 || res.status === 403) {
+    code = "auth";
+  } else if (res.status === 404) {
+    code = "not_found";
+  } else if (res.status === 413) {
+    code = "payload_too_large";
+    message = `${message} — try lowering "Vision max image size" in Settings.`;
+  } else if (
+    context === "vision" &&
+    (res.status === 400 || res.status === 422 || res.status === 415) &&
+    !RESPONSE_FORMAT_RE.test(message) &&
+    VISION_UNSUPPORTED_RE.test(message)
+  ) {
+    code = "vision_unsupported";
+    message = `${message} (The selected Vision/OCR model may not support image inputs. Choose a vision-capable model in Settings.)`;
+  }
+
+  return { status: res.status, message, ...(code ? { code } : {}) };
+}
+
+export function isFatalLlmError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as Partial<LlmError>;
+  if (
+    e.code === "missing_model" ||
+    e.code === "vision_unsupported" ||
+    e.code === "auth" ||
+    e.code === "not_found"
+  ) {
+    return true;
+  }
+  return e.status === 401 || e.status === 403 || e.status === 404;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const id = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(id);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function contentToText(content: unknown): string {
@@ -45,10 +149,43 @@ function contentToText(content: unknown): string {
     .join("");
 }
 
+function stripReasoning(raw: string): string {
+  return raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
+export function extractJsonPayload(raw: string): string {
+  const cleaned = stripReasoning(raw);
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const candidate = (fenced ? fenced[1] : cleaned).trim();
+
+  if (candidate.startsWith("{") || candidate.startsWith("[")) {
+    return candidate;
+  }
+
+  const firstObj = candidate.indexOf("{");
+  const lastObj = candidate.lastIndexOf("}");
+  if (firstObj !== -1 && lastObj > firstObj) {
+    return candidate.slice(firstObj, lastObj + 1);
+  }
+  const firstArr = candidate.indexOf("[");
+  const lastArr = candidate.lastIndexOf("]");
+  if (firstArr !== -1 && lastArr > firstArr) {
+    return candidate.slice(firstArr, lastArr + 1);
+  }
+  return candidate;
+}
+
 // Calls the endpoint directly; if the browser blocks the request (CORS,
 // mixed content, private network), retries through the same-origin relay
 // Cloudflare Function, which forwards the same headers and body upstream.
 type TargetAddressSpaceInit = RequestInit & { targetAddressSpace?: "local" | "loopback" };
+
+function buildHeaders(apiKey: string, json: boolean): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (apiKey.trim()) headers.authorization = `Bearer ${apiKey.trim()}`;
+  if (json) headers["content-type"] = "application/json";
+  return headers;
+}
 
 async function request(endpoint: string, path: string, init: RequestInit): Promise<Response> {
   const url = `${endpoint}${path}`;
@@ -57,8 +194,10 @@ async function request(endpoint: string, path: string, init: RequestInit): Promi
   try {
     return await fetch(url, directInit);
   } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") throw err;
-    if (space) throw { status: 0, message: localBlockedMessage(endpoint, space) } satisfies LlmError;
+    if (isAbortError(err)) throw err;
+    if (space) {
+      throw { status: 0, code: "network", message: localBlockedMessage(endpoint, space) } satisfies LlmError;
+    }
   }
 
   let res: Response;
@@ -72,7 +211,7 @@ async function request(endpoint: string, path: string, init: RequestInit): Promi
       signal: init.signal,
     });
   } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    if (isAbortError(err)) throw err;
     throw networkError(endpoint);
   }
 
@@ -90,15 +229,42 @@ async function request(endpoint: string, path: string, init: RequestInit): Promi
   return res;
 }
 
-export async function fetchModels(p: Profile): Promise<string[]> {
+async function requestWithRetry(
+  endpoint: string,
+  path: string,
+  init: RequestInit,
+  maxRetries = 1,
+): Promise<Response> {
+  let attempt = 0;
+  while (true) {
+    const res = await request(endpoint, path, init);
+    if (!isRetryableStatus(res.status) || attempt >= maxRetries) {
+      return res;
+    }
+    const retryAfter = Number(res.headers.get("retry-after"));
+    const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 5000) : 750 * (attempt + 1);
+    await sleep(delayMs, init.signal ?? undefined);
+    attempt++;
+  }
+}
+
+export async function fetchModels(p: Profile): Promise<ModelInfo[]> {
   const endpoint = p.baseUrl.replace(/\/+$/, "");
   const res = await request(endpoint, "/models", {
-    headers: { authorization: `Bearer ${p.apiKey}` },
+    headers: buildHeaders(p.apiKey, false),
   });
-  if (!res.ok) throw await errorFromResponse(res);
-  const body = (await res.json()) as { data?: { id?: string }[] };
-  const ids = (body.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string");
-  return ids.sort((a, b) => a.localeCompare(b));
+  if (!res.ok) throw await errorFromResponse(res, "models");
+  const body = (await res.json()) as { data?: unknown[]; models?: unknown[] };
+  const rawList = Array.isArray(body.data) ? body.data : Array.isArray(body.models) ? body.models : [];
+  const seen = new Set<string>();
+  const models: ModelInfo[] = [];
+  for (const item of rawList) {
+    const info = parseModelInfo(item);
+    if (!info || seen.has(info.id)) continue;
+    seen.add(info.id);
+    models.push(info);
+  }
+  return models.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 export async function chatText(
@@ -106,29 +272,28 @@ export async function chatText(
   messages: ChatMessage[],
   opts: { temperature?: number; signal?: AbortSignal } = {},
 ): Promise<string> {
+  const model = p.textModel.trim();
+  if (!model) {
+    throw {
+      status: 0,
+      code: "missing_model",
+      message: "No Text translation model is set for this profile. Open Settings and choose a text model.",
+    } satisfies LlmError;
+  }
   const endpoint = p.baseUrl.replace(/\/+$/, "");
-  const res = await request(endpoint, "/chat/completions", {
+  const res = await requestWithRetry(endpoint, "/chat/completions", {
     method: "POST",
-    headers: {
-      authorization: `Bearer ${p.apiKey}`,
-      "content-type": "application/json",
-    },
+    headers: buildHeaders(p.apiKey, true),
     body: JSON.stringify({
-      model: p.textModel,
+      model,
       messages,
       temperature: opts.temperature ?? 0.3,
     }),
     signal: opts.signal,
   });
-  if (!res.ok) throw await errorFromResponse(res);
+  if (!res.ok) throw await errorFromResponse(res, "text");
   const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
   return contentToText(body.choices?.[0]?.message?.content);
-}
-
-function stripFence(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return fenced ? fenced[1] : trimmed;
 }
 
 export async function chatJson<T>(
@@ -136,16 +301,25 @@ export async function chatJson<T>(
   messages: ChatMessage[],
   opts: { signal?: AbortSignal } = {},
 ): Promise<T> {
+  const model = p.visionModel.trim();
+  if (!model) {
+    throw {
+      status: 0,
+      code: "missing_model",
+      message:
+        "No Vision / OCR model is set for this profile. Vision requests will not fall back to the text model — select a vision-capable model in Settings.",
+    } satisfies LlmError;
+  }
   const endpoint = p.baseUrl.replace(/\/+$/, "");
+  const cached = p.cachedModels?.find((m) => m.id === model);
+  const startWithJsonMode = cached?.supportsJson !== false;
+
   const call = (jsonMode: boolean): Promise<Response> =>
-    request(endpoint, "/chat/completions", {
+    requestWithRetry(endpoint, "/chat/completions", {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${p.apiKey}`,
-        "content-type": "application/json",
-      },
+      headers: buildHeaders(p.apiKey, true),
       body: JSON.stringify({
-        model: p.visionModel || p.textModel,
+        model,
         messages,
         temperature: 0,
         ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
@@ -153,22 +327,29 @@ export async function chatJson<T>(
       signal: opts.signal,
     });
 
-  let res = await call(true);
-  if (res.status === 400) {
-    const err = await errorFromResponse(res);
-    if (/response_format/i.test(err.message)) {
+  let res = await call(startWithJsonMode);
+  if (startWithJsonMode && (res.status === 400 || res.status === 422)) {
+    const err = await errorFromResponse(res, "vision");
+    if (err.code !== "vision_unsupported" && RESPONSE_FORMAT_RE.test(err.message)) {
       res = await call(false);
     } else {
       throw err;
     }
   }
-  if (!res.ok) throw await errorFromResponse(res);
+  if (!res.ok) throw await errorFromResponse(res, "vision");
 
   const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
   const raw = contentToText(body.choices?.[0]?.message?.content);
+  if (!raw.trim()) {
+    throw { status: 0, message: "Model returned an empty response" } satisfies LlmError;
+  }
+  const extracted = extractJsonPayload(raw);
   try {
-    return JSON.parse(stripFence(raw)) as T;
+    return JSON.parse(extracted) as T;
   } catch {
-    throw { status: 0, message: "Model returned invalid JSON" } satisfies LlmError;
+    throw {
+      status: 0,
+      message: `Model returned invalid JSON (${extracted.slice(0, 100)}${extracted.length > 100 ? "…" : ""})`,
+    } satisfies LlmError;
   }
 }

@@ -1,8 +1,21 @@
-import { useRef, useState } from "react";
-import type { Profile, Settings, SourceLanguage, TargetLanguage } from "@/types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type {
+  MangaLayout,
+  ModelInfo,
+  OverlayStyle,
+  Profile,
+  Settings,
+  SourceLanguage,
+  TargetLanguage,
+} from "@/types";
 import { useSettings } from "@/settingsContext";
 import { fetchModels } from "@/services/llmClient";
 import { errorMessage } from "@/utils/errorMessage";
+import {
+  describeModelCapability,
+  formatContextLength,
+  type ModelCapabilitySummary,
+} from "@/utils/modelCapabilities";
 
 const SOURCE_LANGUAGES: { value: SourceLanguage; label: string }[] = [
   { value: "auto", label: "Auto-detect" },
@@ -23,6 +36,41 @@ const TARGET_LANGUAGES: { value: TargetLanguage; label: string }[] = [
   { value: "de", label: "German" },
 ];
 
+const PROVIDER_PRESETS = [
+  { label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { label: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { label: "Ollama", baseUrl: "http://localhost:11434/v1" },
+  { label: "LM Studio", baseUrl: "http://localhost:1234/v1" },
+];
+
+function CapabilityNote({ summary }: { summary: ModelCapabilitySummary }) {
+  const tone =
+    summary.status === "vision"
+      ? { bg: "var(--ok-bg)", border: "var(--ok-border)", text: "var(--ok-text)" }
+      : summary.status === "text-only" || summary.status === "unset"
+        ? { bg: "var(--warn-bg)", border: "var(--warn-border)", text: "var(--warn-text)" }
+        : { bg: "var(--surface-muted)", border: "var(--surface-border)", text: "var(--text-secondary)" };
+
+  return (
+    <div
+      className="mt-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed"
+      style={{ background: tone.bg, borderColor: tone.border, color: tone.text }}
+    >
+      <div className="flex flex-wrap items-center gap-1.5 font-medium">
+        <span>{summary.badge}</span>
+        {summary.contextLabel && (
+          <span className="rounded bg-black/10 px-1.5 py-0.5 text-[10px]">{summary.contextLabel}</span>
+        )}
+        {summary.jsonLabel && (
+          <span className="rounded bg-black/10 px-1.5 py-0.5 text-[10px]">{summary.jsonLabel}</span>
+        )}
+      </div>
+      <p className="mt-0.5 opacity-90">{summary.note}</p>
+    </div>
+  );
+}
+
 interface Props {
   onClose: () => void;
 }
@@ -30,19 +78,43 @@ interface Props {
 export default function SettingsModal({ onClose }: Props) {
   const { settings, update } = useSettings();
   const [draft, setDraft] = useState<Settings>(settings);
-  const [models, setModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
+  const [modelFilter, setModelFilter] = useState("");
+  const [showBrowser, setShowBrowser] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
 
-  const active = draft.profiles.find((p) => p.id === draft.activeProfileId) ?? draft.profiles[0];
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
-  function patchProfile(patch: Partial<Profile>) {
-    if (!active) return;
-    setDraft({
-      ...draft,
-      profiles: draft.profiles.map((p) => (p.id === active.id ? { ...p, ...patch } : p)),
-    });
+  const active = draft.profiles.find((p) => p.id === draft.activeProfileId) ?? draft.profiles[0];
+  const profileModels: ModelInfo[] = useMemo(() => active?.cachedModels ?? [], [active]);
+
+  const textSummary = useMemo(
+    () => (active ? describeModelCapability(active.textModel, profileModels, "text") : null),
+    [active, profileModels],
+  );
+  const visionSummary = useMemo(
+    () => (active ? describeModelCapability(active.visionModel, profileModels, "vision") : null),
+    [active, profileModels],
+  );
+
+  const filteredModels = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase();
+    if (!q) return profileModels;
+    return profileModels.filter((m) => m.id.toLowerCase().includes(q));
+  }, [profileModels, modelFilter]);
+
+  function patchProfile(id: string, patch: Partial<Profile>) {
+    setDraft((prev) => ({
+      ...prev,
+      profiles: prev.profiles.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+    }));
   }
 
   function addProfile() {
@@ -53,13 +125,16 @@ export default function SettingsModal({ onClose }: Props) {
       apiKey: "",
       textModel: "",
       visionModel: "",
+      cachedModels: [],
     };
+    setModelsError(null);
     setDraft({ ...draft, profiles: [...draft.profiles, profile], activeProfileId: profile.id });
   }
 
   function removeProfile() {
     if (!active) return;
     const remaining = draft.profiles.filter((p) => p.id !== active.id);
+    setModelsError(null);
     setDraft({
       ...draft,
       profiles: remaining,
@@ -69,10 +144,15 @@ export default function SettingsModal({ onClose }: Props) {
 
   async function handleFetchModels() {
     if (!active) return;
+    const targetProfileId = active.id;
     setFetching(true);
     setModelsError(null);
     try {
-      setModels(await fetchModels(active));
+      const list = await fetchModels(active);
+      // Store models strictly on the profile that was fetched.
+      // Never auto-switch textModel or visionModel.
+      patchProfile(targetProfileId, { cachedModels: list });
+      setShowBrowser(true);
     } catch (err) {
       setModelsError(errorMessage(err));
     } finally {
@@ -87,149 +167,315 @@ export default function SettingsModal({ onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
+      onClick={onClose}
     >
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-lg border border-neutral-300 bg-white shadow-xl dark:border-neutral-700 dark:bg-neutral-900">
-        <div className="flex items-center justify-between border-b border-neutral-200 px-4 py-3 dark:border-neutral-800">
-          <h2 className="text-lg font-semibold">Settings</h2>
+      <div
+        className="themed-card flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className="flex items-center justify-between border-b px-5 py-3.5"
+          style={{ borderColor: "var(--surface-border)" }}
+        >
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight">Settings</h2>
+            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+              Models are stored per provider profile and never switched automatically.
+            </p>
+          </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              className="themed-btn px-2.5 py-1 text-xs"
               onClick={() => bodyRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
             >
               Top
             </button>
-            <button
-              type="button"
-              className="rounded px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
-              onClick={onClose}
-            >
+            <button type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={onClose}>
               Close
             </button>
           </div>
         </div>
 
-        <div ref={bodyRef} className="flex-1 space-y-5 overflow-auto p-4 text-sm">
-          <section>
-            <h3 className="mb-2 font-semibold">API profiles</h3>
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Active profile"
-                className="rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-                value={active?.id ?? ""}
-                onChange={(e) => setDraft({ ...draft, activeProfileId: e.target.value || null })}
-              >
-                {draft.profiles.length === 0 && <option value="">No profiles</option>}
-                {draft.profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="rounded bg-blue-600 px-3 py-1 text-white hover:bg-blue-500"
-                onClick={addProfile}
-              >
-                Add profile
-              </button>
-              <button
-                type="button"
-                className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
-                disabled={!active}
-                onClick={removeProfile}
-              >
-                Delete profile
-              </button>
+        <div ref={bodyRef} className="flex-1 space-y-6 overflow-auto p-5 text-sm">
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">API profiles</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Active profile"
+                  className="themed-input px-2.5 py-1.5 text-sm"
+                  value={active?.id ?? ""}
+                  onChange={(e) => {
+                    setModelsError(null);
+                    setModelFilter("");
+                    setShowBrowser(false);
+                    setDraft({ ...draft, activeProfileId: e.target.value || null });
+                  }}
+                >
+                  {draft.profiles.length === 0 && <option value="">No profiles</option>}
+                  {draft.profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className="themed-btn-primary px-3 py-1.5 text-xs" onClick={addProfile}>
+                  + Add profile
+                </button>
+                <button
+                  type="button"
+                  className="themed-btn px-3 py-1.5 text-xs"
+                  disabled={!active}
+                  onClick={removeProfile}
+                >
+                  Delete
+                </button>
+              </div>
             </div>
 
-            {active && (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="block">
-                  <span className="text-xs opacity-70">Name</span>
-                  <input
-                    className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-                    value={active.name}
-                    onChange={(e) => patchProfile({ name: e.target.value })}
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-xs opacity-70">Base URL</span>
-                  <input
-                    className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-                    value={active.baseUrl}
-                    onChange={(e) => patchProfile({ baseUrl: e.target.value })}
-                  />
-                </label>
-                <label className="col-span-full block">
-                  <span className="text-xs opacity-70">API Key</span>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-                    value={active.apiKey}
-                    onChange={(e) => patchProfile({ apiKey: e.target.value })}
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-xs opacity-70">Text translation model</span>
-                  <input
-                    list="olt-models"
-                    className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-                    placeholder="gpt-4o-mini"
-                    value={active.textModel}
-                    onChange={(e) => patchProfile({ textModel: e.target.value })}
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-xs opacity-70">Vision / OCR model</span>
-                  <input
-                    list="olt-models"
-                    className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-                    placeholder="gpt-4o, gemini-2.5-flash"
-                    value={active.visionModel}
-                    onChange={(e) => patchProfile({ visionModel: e.target.value })}
-                  />
-                </label>
-                <datalist id="olt-models">
-                  {models.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-                <div className="col-span-full flex items-center gap-3">
-                  <button
-                    type="button"
-                    className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
-                    disabled={fetching}
-                    onClick={handleFetchModels}
-                  >
-                    {fetching ? "Fetching…" : "Fetch models"}
-                  </button>
-                  {modelsError && <span className="text-xs text-red-600">{modelsError}</span>}
-                </div>
+            {!active && (
+              <div
+                className="rounded-xl border border-dashed p-5 text-center text-xs"
+                style={{ borderColor: "var(--surface-border)", color: "var(--text-secondary)" }}
+              >
+                Click <strong>+ Add profile</strong> to configure OpenAI, OpenRouter, Gemini, Ollama, LM Studio, or any OpenAI-compatible provider.
               </div>
             )}
-            <p className="mt-2 text-xs opacity-70">
-              Keys are stored only in this browser and sent only to your Base URL.
-            </p>
-            <p className="mt-1 text-xs opacity-70">
-              The Base URL must be reachable from this page and allow CORS. For local servers on
-              localhost/LAN, the browser will ask to allow Local network / Loopback network access —
-              accept it. Enable CORS on the server: LM Studio <code>lms server start --cors</code>;
-              Ollama <code>OLLAMA_ORIGINS=*</code>.
+
+            {active && (
+              <div
+                className="space-y-4 rounded-xl border p-4"
+                style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                      Profile name
+                    </span>
+                    <input
+                      className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                      value={active.name}
+                      onChange={(e) => patchProfile(active.id, { name: e.target.value })}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                      Base URL
+                    </span>
+                    <input
+                      className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                      value={active.baseUrl}
+                      onChange={(e) => patchProfile(active.id, { baseUrl: e.target.value })}
+                    />
+                  </label>
+                  <div className="col-span-full flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      URL presets:
+                    </span>
+                    {PROVIDER_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        className="themed-btn px-2 py-0.5 text-[11px]"
+                        onClick={() => patchProfile(active.id, { baseUrl: preset.baseUrl })}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="col-span-full block">
+                    <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                      API Key
+                    </span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Optional for local servers (Ollama / LM Studio)"
+                      className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                      value={active.apiKey}
+                      onChange={(e) => patchProfile(active.id, { apiKey: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    className="themed-btn px-3 py-1.5 text-xs font-medium"
+                    disabled={fetching || !active.baseUrl.trim()}
+                    onClick={handleFetchModels}
+                  >
+                    {fetching ? "Fetching models…" : "Fetch models for this profile"}
+                  </button>
+                  {profileModels.length > 0 && (
+                    <button
+                      type="button"
+                      className="themed-btn px-2.5 py-1.5 text-xs"
+                      onClick={() => setShowBrowser((v) => !v)}
+                    >
+                      {showBrowser ? "Hide" : "Browse"} {profileModels.length} models
+                    </button>
+                  )}
+                  {modelsError && (
+                    <span className="text-xs" style={{ color: "var(--danger-text)" }}>
+                      {modelsError}
+                    </span>
+                  )}
+                </div>
+
+                {showBrowser && profileModels.length > 0 && (
+                  <div
+                    className="space-y-2 rounded-lg border p-2.5"
+                    style={{ borderColor: "var(--surface-border)", background: "var(--surface-card)" }}
+                  >
+                    <input
+                      className="themed-input w-full px-2.5 py-1 text-xs"
+                      placeholder="Filter fetched models…"
+                      value={modelFilter}
+                      onChange={(e) => setModelFilter(e.target.value)}
+                    />
+                    <div className="max-h-48 space-y-1 overflow-auto pr-1">
+                      {filteredModels.map((m) => {
+                        const ctx = formatContextLength(m.contextLength);
+                        const isText = active.textModel === m.id;
+                        const isVision = active.visionModel === m.id;
+                        return (
+                          <div
+                            key={m.id}
+                            className="flex flex-wrap items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                            style={{ borderColor: "var(--surface-border)" }}
+                          >
+                            <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{m.id}</span>
+                            {m.supportsVision === true && (
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                style={{ background: "var(--ok-bg)", color: "var(--ok-text)" }}
+                              >
+                                Vision{m.visionSource === "heuristic" ? "?" : ""}
+                              </span>
+                            )}
+                            {m.supportsVision === false && (
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10px]"
+                                style={{ background: "var(--surface-muted)", color: "var(--text-secondary)" }}
+                              >
+                                Text
+                              </span>
+                            )}
+                            {ctx && (
+                              <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                                {ctx}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className={isText ? "themed-btn-primary px-2 py-0.5 text-[10px]" : "themed-btn px-2 py-0.5 text-[10px]"}
+                              onClick={() => patchProfile(active.id, { textModel: m.id })}
+                            >
+                              {isText ? "Text ✓" : "Set Text"}
+                            </button>
+                            <button
+                              type="button"
+                              className={isVision ? "themed-btn-primary px-2 py-0.5 text-[10px]" : "themed-btn px-2 py-0.5 text-[10px]"}
+                              onClick={() => patchProfile(active.id, { visionModel: m.id })}
+                            >
+                              {isVision ? "Vision ✓" : "Set Vision"}
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {filteredModels.length === 0 && (
+                        <p className="py-2 text-center text-xs" style={{ color: "var(--text-secondary)" }}>
+                          No models match "{modelFilter}".
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="block">
+                      <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                        Text translation model
+                      </span>
+                      <input
+                        list={`olt-models-${active.id}`}
+                        className="themed-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs"
+                        placeholder="e.g. gpt-4o-mini, deepseek-chat"
+                        value={active.textModel}
+                        onChange={(e) => patchProfile(active.id, { textModel: e.target.value })}
+                      />
+                    </label>
+                    {textSummary && <CapabilityNote summary={textSummary} />}
+                  </div>
+
+                  <div>
+                    <label className="block">
+                      <span className="flex items-center justify-between text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                        <span>Vision / OCR model</span>
+                        {active.textModel && active.visionModel !== active.textModel && (
+                          <button
+                            type="button"
+                            className="text-[11px] underline hover:opacity-80"
+                            style={{ color: "var(--accent)" }}
+                            onClick={() => patchProfile(active.id, { visionModel: active.textModel })}
+                          >
+                            Copy text model
+                          </button>
+                        )}
+                      </span>
+                      <input
+                        list={`olt-models-${active.id}`}
+                        className="themed-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs"
+                        placeholder="e.g. gpt-4o, gemini-2.5-flash, qwen2.5-vl"
+                        value={active.visionModel}
+                        onChange={(e) => patchProfile(active.id, { visionModel: e.target.value })}
+                      />
+                    </label>
+                    {visionSummary && <CapabilityNote summary={visionSummary} />}
+                  </div>
+
+                  <datalist id={`olt-models-${active.id}`}>
+                    {profileModels.map((m) => (
+                      <option key={m.id} value={m.id} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <label className="block">
+                  <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                    Model capability note (optional)
+                  </span>
+                  <textarea
+                    rows={2}
+                    className="themed-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                    placeholder="Notes for this provider's models (e.g. vision support, JSON quirks, Thai quality, max concurrency)…"
+                    value={active.modelNote ?? ""}
+                    onChange={(e) => patchProfile(active.id, { modelNote: e.target.value })}
+                  />
+                </label>
+              </div>
+            )}
+
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              Keys stay only in this browser and are sent only to your Base URL. Local servers
+              (LM Studio: <code>lms server start --cors</code>; Ollama: <code>OLLAMA_ORIGINS=*</code>)
+              require allowing Local / Loopback network access when prompted.
             </p>
           </section>
 
           <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <h3 className="col-span-full font-semibold">Languages</h3>
             <label className="block">
-              <span className="text-xs opacity-70">Source language</span>
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Source language</span>
               <select
-                className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
                 value={draft.sourceLanguage}
                 onChange={(e) =>
                   setDraft({ ...draft, sourceLanguage: e.target.value as SourceLanguage })
@@ -243,9 +489,9 @@ export default function SettingsModal({ onClose }: Props) {
               </select>
             </label>
             <label className="block">
-              <span className="text-xs opacity-70">Target language</span>
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Target language</span>
               <select
-                className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
                 value={draft.targetLanguage}
                 onChange={(e) =>
                   setDraft({ ...draft, targetLanguage: e.target.value as TargetLanguage })
@@ -261,46 +507,71 @@ export default function SettingsModal({ onClose }: Props) {
           </section>
 
           <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <h3 className="col-span-full font-semibold">Reader</h3>
+            <h3 className="col-span-full font-semibold">Manga & Throughput</h3>
             <label className="block">
-              <span className="text-xs opacity-70">Theme</span>
-              <select
-                className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-                value={draft.theme}
-                onChange={(e) => setDraft({ ...draft, theme: e.target.value as Settings["theme"] })}
-              >
-                <option value="light">Light</option>
-                <option value="sepia">Sepia</option>
-                <option value="dark">Dark</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="text-xs opacity-70">Font family</span>
-              <select
-                className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
-                value={draft.fontFamily}
-                onChange={(e) => setDraft({ ...draft, fontFamily: e.target.value })}
-              >
-                <option value="serif">Serif</option>
-                <option value="sans">Sans</option>
-                <option value="sarabun">Sarabun</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="text-xs opacity-70">Font size: {draft.fontSize}px</span>
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Parallel requests: {draft.concurrency}
+              </span>
               <input
                 type="range"
-                min={14}
-                max={28}
+                min={1}
+                max={4}
                 className="mt-2 w-full"
-                value={draft.fontSize}
-                onChange={(e) => setDraft({ ...draft, fontSize: Number(e.target.value) })}
+                value={draft.concurrency}
+                onChange={(e) => setDraft({ ...draft, concurrency: Number(e.target.value) })}
               />
+              <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                Use 1 for local GPUs (Ollama/LM Studio); 2–4 for cloud APIs.
+              </span>
+            </label>
+            <label className="block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Vision max image size
+              </span>
+              <select
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                value={draft.visionMaxDimension}
+                onChange={(e) => setDraft({ ...draft, visionMaxDimension: Number(e.target.value) })}
+              >
+                <option value={1200}>1200px (fastest, smallest payload)</option>
+                <option value={1600}>1600px (recommended balance)</option>
+                <option value={2048}>2048px (high detail)</option>
+                <option value={0}>Original size (largest payload)</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Manga layout
+              </span>
+              <select
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                value={draft.mangaLayout}
+                onChange={(e) => setDraft({ ...draft, mangaLayout: e.target.value as MangaLayout })}
+              >
+                <option value="webtoon">Seamless webtoon (vertical strips)</option>
+                <option value="paged">Paged (with page headers)</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Overlay style
+              </span>
+              <select
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                value={draft.overlayStyle}
+                onChange={(e) => setDraft({ ...draft, overlayStyle: e.target.value as OverlayStyle })}
+              >
+                <option value="clean">Clean (matched fill / gradient)</option>
+                <option value="subtle">Subtle (translucent + outlined text)</option>
+                <option value="original">Original artwork</option>
+              </select>
             </label>
             <label className="col-span-full block">
-              <span className="text-xs opacity-70">Manga URL keywords (comma separated)</span>
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Manga URL keywords (comma separated)
+              </span>
               <input
-                className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
                 placeholder="manga, toon"
                 value={draft.mangaUrlKeywords.join(", ")}
                 onChange={(e) =>
@@ -313,14 +584,42 @@ export default function SettingsModal({ onClose }: Props) {
                   })
                 }
               />
-              <span className="mt-1 block text-xs opacity-70">
-                URLs containing one of these words (or an image / archive extension) switch to Manga mode.
+              <span className="mt-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                URLs matching these words (or pages using <code>ts_reader</code>) switch to Manga mode automatically.
               </span>
             </label>
+          </section>
+
+          <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <h3 className="col-span-full font-semibold">Reader Appearance</h3>
             <label className="block">
-              <span className="text-xs opacity-70">Novel view</span>
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Theme</span>
               <select
-                className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                value={draft.theme}
+                onChange={(e) => setDraft({ ...draft, theme: e.target.value as Settings["theme"] })}
+              >
+                <option value="light">Light</option>
+                <option value="sepia">Sepia</option>
+                <option value="dark">Dark</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Font family</span>
+              <select
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                value={draft.fontFamily}
+                onChange={(e) => setDraft({ ...draft, fontFamily: e.target.value })}
+              >
+                <option value="serif">Serif</option>
+                <option value="sans">Sans</option>
+                <option value="sarabun">Sarabun</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Novel view</span>
+              <select
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
                 value={draft.viewMode}
                 onChange={(e) =>
                   setDraft({ ...draft, viewMode: e.target.value as Settings["viewMode"] })
@@ -331,23 +630,31 @@ export default function SettingsModal({ onClose }: Props) {
                 <option value="side-by-side">Side by side</option>
               </select>
             </label>
+            <label className="col-span-full block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Novel font size: {draft.fontSize}px
+              </span>
+              <input
+                type="range"
+                min={14}
+                max={28}
+                className="mt-1.5 w-full"
+                value={draft.fontSize}
+                onChange={(e) => setDraft({ ...draft, fontSize: Number(e.target.value) })}
+              />
+            </label>
           </section>
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-neutral-200 px-4 py-3 dark:border-neutral-800">
-          <button
-            type="button"
-            className="rounded border border-neutral-300 px-4 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-            onClick={onClose}
-          >
+        <div
+          className="flex justify-end gap-2 border-t px-5 py-3.5"
+          style={{ borderColor: "var(--surface-border)" }}
+        >
+          <button type="button" className="themed-btn px-4 py-1.5 text-sm" onClick={onClose}>
             Cancel
           </button>
-          <button
-            type="button"
-            className="rounded bg-blue-600 px-4 py-1 text-white hover:bg-blue-500"
-            onClick={save}
-          >
-            Save
+          <button type="button" className="themed-btn-primary px-4 py-1.5 text-sm" onClick={save}>
+            Save settings
           </button>
         </div>
       </div>
