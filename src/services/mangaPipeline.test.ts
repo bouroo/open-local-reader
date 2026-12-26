@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   diagnoseEmptyMangaPage,
   fitText,
+  getRenderScale,
   isMangaHtml,
   isNativeVisionImageType,
   mangaSeriesKey,
@@ -90,5 +91,23 @@ describe("diagnoseEmptyMangaPage", () => {
     ).toContain("client-side JavaScript app");
   });
 });
+
+describe("mobile readability & GPU limits", () => {
+  test("fitText respects mobile minSize floor and reports fits=false on overflow", () => {
+    const ctx = fakeCtx();
+    const res = fitText(ctx, "word ".repeat(30), 60, 24, 32, "Sarabun, sans-serif", 18);
+    expect(res.size).toBe(18);
+    expect(res.fits).toBe(false);
+  });
+
+  test("getRenderScale clamps oversized scans safely", () => {
+    expect(getRenderScale(800, 1500)).toBe(1);
+    expect(getRenderScale(4096, 1500)).toBe(0.5);
+    expect(getRenderScale(800, 8192)).toBe(0.5);
+    expect(getRenderScale(2048, 1500, true)).toBe(0.5);
+    expect(getRenderScale(800, 4096, true)).toBe(0.5);
+  });
+});
+
 
 

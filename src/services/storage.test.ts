@@ -68,4 +68,22 @@ describe("storage localStorage round-trips", () => {
     expect(recent.length).toBe(50);
     expect(recent[0]).toBe("https://example.com/10");
   });
+
+  test("validates single layout, readingDirection, overlayFontScale, and lowMemoryMode", () => {
+    localStorage.setItem(
+      "olt.settings",
+      JSON.stringify({
+        mangaLayout: "single",
+        readingDirection: "rtl",
+        overlayFontScale: 9,
+        lowMemoryMode: true,
+      }),
+    );
+    const loaded = loadSettings();
+    expect(loaded.mangaLayout).toBe("single");
+    expect(loaded.readingDirection).toBe("rtl");
+    expect(loaded.overlayFontScale).toBe(1.5);
+    expect(loaded.lowMemoryMode).toBe(true);
+  });
 });
+

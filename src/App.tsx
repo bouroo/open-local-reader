@@ -40,6 +40,7 @@ import UrlInputBar from "@/components/UrlInputBar";
 import SettingsModal from "@/components/SettingsModal";
 import NovelReader from "@/components/NovelReader";
 import MangaCanvas from "@/components/MangaCanvas";
+import MangaSingleReader from "@/components/MangaSingleReader";
 import GlossaryDrawer from "@/components/GlossaryDrawer";
 
 type Mode = "novel" | "manga";
@@ -49,6 +50,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode>("novel");
   const [chapter, setChapter] = useState<Chapter | null>(null);
   const [manga, setManga] = useState<MangaChapter | null>(null);
+  const [singlePageIndex, setSinglePageIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
   const [translatingManga, setTranslatingManga] = useState(false);
@@ -60,6 +62,16 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const mangaRef = useRef<MangaChapter | null>(null);
   const settingsRef = useRef(settings);
+  const activeObjectUrlsRef = useRef<string[]>([]);
+
+  const revokeObjectUrls = useCallback(() => {
+    for (const url of activeObjectUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    activeObjectUrlsRef.current = [];
+  }, []);
+
+  useEffect(() => () => revokeObjectUrls(), [revokeObjectUrls]);
 
   useEffect(() => {
     mangaRef.current = manga;
@@ -127,8 +139,10 @@ export default function App() {
       abortRef.current = controller;
       setTranslatingManga(true);
       const glossary = loadGlossary(base.seriesKey).entries;
-      const concurrency = Math.max(1, Math.min(4, curSettings.concurrency || 2));
-      const maxDim = curSettings.visionMaxDimension ?? 1600;
+      const lowMem = Boolean(curSettings.lowMemoryMode);
+      const concurrency = lowMem ? 1 : Math.max(1, Math.min(4, curSettings.concurrency || 2));
+      const configuredMaxDim = curSettings.visionMaxDimension ?? 1600;
+      const maxDim = lowMem ? (configuredMaxDim === 0 ? 1200 : Math.min(1200, configuredMaxDim)) : configuredMaxDim;
       let fatalMessage: string | null = null;
 
       try {
@@ -156,9 +170,11 @@ export default function App() {
           });
 
           try {
+            const pageBlob = page.imageBlob ?? (await getImage(page.id));
+            if (!pageBlob) throw new Error(`Image data for page ${page.index + 1} is unavailable.`);
             const bubbles = await detectBubbles(
               profile,
-              { width: page.width, height: page.height, blob: page.imageBlob },
+              { width: page.width, height: page.height, blob: pageBlob },
               curSettings.sourceLanguage,
               curSettings.targetLanguage,
               glossary,
@@ -257,35 +273,36 @@ export default function App() {
         mangaRef.current = initial;
         setManga(initial);
 
-        await mapLimit(images, 4, async (imageUrl, index) => {
+        const downloadConcurrency = settingsRef.current.lowMemoryMode ? 1 : 3;
+        await mapLimit(images, downloadConcurrency, async (imageUrl, index) => {
           if (runId !== runIdRef.current) return;
           const pageId = `${url}#${index}`;
           const cachedPage = cached?.pages.find((p) => p.id === pageId);
-          let blob: Blob | undefined;
           let objectUrl: string;
           let width: number;
           let height: number;
 
           const cachedBlob = await getImage(pageId);
           if (cachedBlob && cachedPage) {
-            blob = cachedBlob;
             objectUrl = URL.createObjectURL(cachedBlob);
             width = cachedPage.width;
             height = cachedPage.height;
           } else {
             const res = await loadProxyImage(imageUrl, url);
-            blob = res.blob;
             objectUrl = res.url;
             width = res.width;
             height = res.height;
-            void putImage(pageId, res.blob);
+            await putImage(pageId, res.blob);
           }
 
-          if (runId !== runIdRef.current) return;
+          if (runId !== runIdRef.current) {
+            URL.revokeObjectURL(objectUrl);
+            return;
+          }
+          activeObjectUrlsRef.current.push(objectUrl);
           const page: MangaPage = {
             id: pageId,
             index,
-            imageBlob: blob,
             imageUrl: objectUrl,
             width,
             height,
@@ -404,10 +421,16 @@ export default function App() {
           const res = await loadPageObjectUrl(blobUrl).catch(() => null);
           URL.revokeObjectURL(blobUrl);
           if (!res) continue;
+          const pageId = `${url}#${i}`;
+          await putImage(pageId, res.blob);
+          if (runId !== runIdRef.current) {
+            URL.revokeObjectURL(res.url);
+            return;
+          }
+          activeObjectUrlsRef.current.push(res.url);
           loaded.push({
-            id: `${url}#${i}`,
+            id: pageId,
             index: loaded.length,
-            imageBlob: res.blob,
             imageUrl: res.url,
             width: res.width,
             height: res.height,
@@ -445,31 +468,35 @@ export default function App() {
   const handleUrl = useCallback(
     (url: string, forcedMode?: Mode) => {
       abortRef.current?.abort();
+      revokeObjectUrls();
       const runId = ++runIdRef.current;
       const inferred =
         forcedMode ?? (isMangaUrl(url, settingsRef.current.mangaUrlKeywords) ? "manga" : mode);
       setMode(inferred);
       setChapter(null);
       setManga(null);
+      setSinglePageIndex(0);
       setMangaProgress(null);
       setTranslatingManga(false);
       void loadUrl(url, runId, forcedMode);
     },
-    [loadUrl, mode],
+    [loadUrl, mode, revokeObjectUrls],
   );
 
   const handleFiles = useCallback(
     (files: File[]) => {
       abortRef.current?.abort();
+      revokeObjectUrls();
       const runId = ++runIdRef.current;
       setMode("manga");
       setChapter(null);
       setManga(null);
+      setSinglePageIndex(0);
       setMangaProgress(null);
       setTranslatingManga(false);
       void loadFiles(files, runId);
     },
-    [loadFiles],
+    [loadFiles, revokeObjectUrls],
   );
 
   // Keyboard shortcuts: [ / ] to jump prev/next chapter when not typing in inputs.
@@ -791,7 +818,7 @@ export default function App() {
                     className="flex overflow-hidden rounded-lg border"
                     style={{ borderColor: "var(--surface-border)" }}
                   >
-                    {(["webtoon", "paged"] as MangaLayout[]).map((l) => (
+                    {(["webtoon", "paged", "single"] as MangaLayout[]).map((l) => (
                       <button
                         key={l}
                         type="button"
@@ -834,6 +861,60 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+
+                  <div
+                    className="flex items-center overflow-hidden rounded-lg border"
+                    style={{ borderColor: "var(--surface-border)" }}
+                    title="Overlay text size scale"
+                  >
+                    <button
+                      type="button"
+                      aria-label="Decrease overlay text size"
+                      className="px-2 py-1 transition hover:bg-[var(--surface-muted)] disabled:opacity-40"
+                      disabled={settings.overlayFontScale <= 0.85}
+                      onClick={() =>
+                        update({
+                          overlayFontScale: Math.max(0.85, Number((settings.overlayFontScale - 0.1).toFixed(2))),
+                        })
+                      }
+                    >
+                      A−
+                    </button>
+                    <span
+                      className="px-1.5 text-[11px] tabular-nums"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {Math.round(settings.overlayFontScale * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase overlay text size"
+                      className="px-2 py-1 transition hover:bg-[var(--surface-muted)] disabled:opacity-40"
+                      disabled={settings.overlayFontScale >= 1.5}
+                      onClick={() =>
+                        update({
+                          overlayFontScale: Math.min(1.5, Number((settings.overlayFontScale + 0.1).toFixed(2))),
+                        })
+                      }
+                    >
+                      A+
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-pressed={settings.lowMemoryMode}
+                    title="Low memory mode: smaller canvas/upload caps, tight lazy buffer, sequential loading"
+                    className="rounded-lg border px-2.5 py-1 text-xs transition"
+                    style={
+                      settings.lowMemoryMode
+                        ? { background: "var(--accent)", borderColor: "var(--accent)", color: "#fff" }
+                        : { borderColor: "var(--surface-border)", color: "var(--text-secondary)" }
+                    }
+                    onClick={() => update({ lowMemoryMode: !settings.lowMemoryMode })}
+                  >
+                    Low mem
+                  </button>
 
                   <div className="ml-auto flex items-center gap-2">
                     {translatingManga ? (
@@ -881,20 +962,47 @@ export default function App() {
                 )}
               </div>
 
-              <div className={settings.mangaLayout === "webtoon" ? "mx-auto max-w-[820px] overflow-hidden rounded-lg shadow-md" : ""}>
-                {manga.pages.map((page) => (
-                  <MangaCanvas
-                    key={page.id}
-                    page={page}
-                    layout={settings.mangaLayout}
-                    overlayStyle={settings.overlayStyle}
-                    onBubbleChange={handleBubbleChange}
-                    onBubbleRemove={handleBubbleRemove}
-                    onBubbleAdd={handleBubbleAdd}
-                    onRetranslatePage={handleRetranslatePage}
-                  />
-                ))}
-              </div>
+              {settings.mangaLayout === "single" ? (
+                <MangaSingleReader
+                  pages={manga.pages}
+                  pageIndex={singlePageIndex}
+                  onPageChange={setSinglePageIndex}
+                  readingDirection={settings.readingDirection}
+                  onToggleDirection={() =>
+                    update({ readingDirection: settings.readingDirection === "ltr" ? "rtl" : "ltr" })
+                  }
+                  overlayStyle={settings.overlayStyle}
+                  fontScale={settings.overlayFontScale}
+                  lowMemory={settings.lowMemoryMode}
+                  prevChapterUrl={manga.prevUrl}
+                  nextChapterUrl={manga.nextUrl}
+                  onNavigateChapter={(target) => {
+                    window.scrollTo({ top: 0 });
+                    handleUrl(target, "manga");
+                  }}
+                  onBubbleChange={handleBubbleChange}
+                  onBubbleRemove={handleBubbleRemove}
+                  onBubbleAdd={handleBubbleAdd}
+                  onRetranslatePage={handleRetranslatePage}
+                />
+              ) : (
+                <div className={settings.mangaLayout === "webtoon" ? "mx-auto max-w-[820px] overflow-hidden rounded-lg shadow-md" : ""}>
+                  {manga.pages.map((page) => (
+                    <MangaCanvas
+                      key={page.id}
+                      page={page}
+                      layout={settings.mangaLayout}
+                      overlayStyle={settings.overlayStyle}
+                      fontScale={settings.overlayFontScale}
+                      lowMemory={settings.lowMemoryMode}
+                      onBubbleChange={handleBubbleChange}
+                      onBubbleRemove={handleBubbleRemove}
+                      onBubbleAdd={handleBubbleAdd}
+                      onRetranslatePage={handleRetranslatePage}
+                    />
+                  ))}
+                </div>
+              )}
 
               {(manga.prevUrl || manga.nextUrl) && (
                 <div className="mt-6 flex items-center justify-between px-1">

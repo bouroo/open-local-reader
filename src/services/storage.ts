@@ -19,7 +19,10 @@ export const DEFAULT_SETTINGS: Settings = {
   concurrency: 2,
   visionMaxDimension: 1600,
   mangaLayout: "webtoon",
+  readingDirection: "ltr",
   overlayStyle: "clean",
+  overlayFontScale: 1,
+  lowMemoryMode: false,
 };
 
 export function loadSettings(): Settings {
@@ -39,8 +42,11 @@ export function loadSettings(): Settings {
     if (typeof merged.visionMaxDimension !== "number" || !Number.isFinite(merged.visionMaxDimension)) {
       merged.visionMaxDimension = DEFAULT_SETTINGS.visionMaxDimension;
     }
-    if (merged.mangaLayout !== "webtoon" && merged.mangaLayout !== "paged") {
+    if (merged.mangaLayout !== "webtoon" && merged.mangaLayout !== "paged" && merged.mangaLayout !== "single") {
       merged.mangaLayout = DEFAULT_SETTINGS.mangaLayout;
+    }
+    if (merged.readingDirection !== "ltr" && merged.readingDirection !== "rtl") {
+      merged.readingDirection = DEFAULT_SETTINGS.readingDirection;
     }
     if (
       merged.overlayStyle !== "clean" &&
@@ -48,6 +54,14 @@ export function loadSettings(): Settings {
       merged.overlayStyle !== "original"
     ) {
       merged.overlayStyle = DEFAULT_SETTINGS.overlayStyle;
+    }
+    if (typeof merged.overlayFontScale !== "number" || !Number.isFinite(merged.overlayFontScale)) {
+      merged.overlayFontScale = DEFAULT_SETTINGS.overlayFontScale;
+    } else {
+      merged.overlayFontScale = Math.max(0.85, Math.min(1.5, Number(merged.overlayFontScale.toFixed(2))));
+    }
+    if (typeof merged.lowMemoryMode !== "boolean") {
+      merged.lowMemoryMode = DEFAULT_SETTINGS.lowMemoryMode;
     }
     if (!Array.isArray(merged.profiles)) {
       merged.profiles = [];
@@ -127,8 +141,19 @@ export async function getManga(id: string): Promise<MangaChapter | undefined> {
   return (await getDb()).get("manga", id);
 }
 
+// Strip binary blobs and transient blob: URLs when persisting manga metadata.
+// Image blobs are stored once in the `images` object store, avoiding gigabytes
+// of write amplification when updating bubble translations across 100+ pages.
 export async function putManga(manga: MangaChapter): Promise<void> {
-  await (await getDb()).put("manga", manga);
+  const lightweight: MangaChapter = {
+    ...manga,
+    pages: manga.pages.map((p) => ({
+      ...p,
+      imageBlob: undefined,
+      imageUrl: "",
+    })),
+  };
+  await (await getDb()).put("manga", lightweight);
 }
 
 export async function getImage(id: string): Promise<Blob | undefined> {

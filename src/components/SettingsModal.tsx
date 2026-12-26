@@ -548,8 +548,24 @@ export default function SettingsModal({ onClose }: Props) {
                 value={draft.mangaLayout}
                 onChange={(e) => setDraft({ ...draft, mangaLayout: e.target.value as MangaLayout })}
               >
-                <option value="webtoon">Seamless webtoon (vertical strips)</option>
-                <option value="paged">Paged (with page headers)</option>
+                <option value="webtoon">Seamless webtoon (lazy vertical strips)</option>
+                <option value="paged">Paged (lazy with page headers)</option>
+                <option value="single">Single page (swipe / tap / lowest memory)</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Single-page direction
+              </span>
+              <select
+                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                value={draft.readingDirection}
+                onChange={(e) =>
+                  setDraft({ ...draft, readingDirection: e.target.value as Settings["readingDirection"] })
+                }
+              >
+                <option value="ltr">Left to right (webtoon / manhwa)</option>
+                <option value="rtl">Right to left (manga)</option>
               </select>
             </label>
             <label className="block">
@@ -565,6 +581,41 @@ export default function SettingsModal({ onClose }: Props) {
                 <option value="subtle">Subtle (translucent + outlined text)</option>
                 <option value="original">Original artwork</option>
               </select>
+            </label>
+            <label className="block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Overlay text scale: {Math.round(draft.overlayFontScale * 100)}%
+              </span>
+              <input
+                type="range"
+                min={0.85}
+                max={1.5}
+                step={0.05}
+                className="mt-2 w-full"
+                value={draft.overlayFontScale}
+                onChange={(e) => setDraft({ ...draft, overlayFontScale: Number(e.target.value) })}
+              />
+              <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                Boost for larger, easier-to-read bubbles on mobile screens.
+              </span>
+            </label>
+            <label
+              className="col-span-full flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs"
+              style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={draft.lowMemoryMode}
+                onChange={(e) => setDraft({ ...draft, lowMemoryMode: e.target.checked })}
+              />
+              <span>
+                <span className="font-medium">Low memory mode (recommended for mobile / older devices)</span>
+                <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  Tightens lazy canvas buffer (300px), caps canvas size at 1024×2048, caps vision uploads at 1200px,
+                  loads and translates pages sequentially (concurrency 1), and disables neighbor prefetching in Single mode.
+                </span>
+              </span>
             </label>
             <label className="col-span-full block">
               <span className="text-xs" style={{ color: "var(--text-secondary)" }}>

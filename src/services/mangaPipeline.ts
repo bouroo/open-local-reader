@@ -245,6 +245,7 @@ async function toVisionBlob(
     return blob;
   }
 
+  let canvas: HTMLCanvasElement | null = null;
   const url = URL.createObjectURL(blob);
   try {
     const { promise: loaded, resolve, reject } = Promise.withResolvers<HTMLImageElement>();
@@ -262,7 +263,7 @@ async function toVisionBlob(
       targetH = Math.max(1, Math.round(targetH * scale));
     }
 
-    const canvas = document.createElement("canvas");
+    canvas = document.createElement("canvas");
     canvas.width = targetW;
     canvas.height = targetH;
     const ctx = canvas.getContext("2d");
@@ -285,6 +286,10 @@ async function toVisionBlob(
     );
     return await converted;
   } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     URL.revokeObjectURL(url);
   }
 }
@@ -361,7 +366,7 @@ function hexToRgb(hex: string): [number, number, number] {
 // Samples the perimeter ring of a bubble (avoiding dark ink strokes in the
 // center) to accurately capture solid fills, top-to-bottom gradients (common on
 // manhwa/webtoon narration boxes), and ornate/translucent art backgrounds.
-export function sampleBubbleStyle(ctx: CanvasRenderingContext2D, b: Bubble): SampledStyle {
+export function sampleBubbleStyle(ctx: CanvasRenderingContext2D, b: Bubble, scale = 1): SampledStyle {
   const fallback: SampledStyle = {
     topColor: b.background,
     bottomColor: b.background,
@@ -376,10 +381,10 @@ export function sampleBubbleStyle(ctx: CanvasRenderingContext2D, b: Bubble): Sam
 
   const cw = ctx.canvas.width;
   const ch = ctx.canvas.height;
-  const x0 = Math.max(0, Math.min(cw - 1, Math.floor(b.box.x)));
-  const y0 = Math.max(0, Math.min(ch - 1, Math.floor(b.box.y)));
-  const x1 = Math.max(x0 + 1, Math.min(cw, Math.ceil(b.box.x + b.box.w)));
-  const y1 = Math.max(y0 + 1, Math.min(ch, Math.ceil(b.box.y + b.box.h)));
+  const x0 = Math.max(0, Math.min(cw - 1, Math.floor(b.box.x * scale)));
+  const y0 = Math.max(0, Math.min(ch - 1, Math.floor(b.box.y * scale)));
+  const x1 = Math.max(x0 + 1, Math.min(cw, Math.ceil((b.box.x + b.box.w) * scale)));
+  const y1 = Math.max(y0 + 1, Math.min(ch, Math.ceil((b.box.y + b.box.h) * scale)));
   const w = x1 - x0;
   const h = y1 - y0;
 
@@ -539,22 +544,44 @@ export function fitText(
   maxHeight: number,
   startSize: number,
   fontFamily = "Sarabun, sans-serif",
-): { lines: string[]; size: number; lineHeight: number } {
+  minSize = 8,
+): { lines: string[]; size: number; lineHeight: number; fits: boolean } {
   const lhRatio = THAI_RE.test(text) ? 1.32 : 1.2;
-  let size = Math.max(8, Math.round(startSize));
+  const floor = Math.max(8, Math.round(minSize));
+  let size = Math.max(floor, Math.round(startSize));
   const safeMaxW = Math.max(12, maxWidth);
   const safeMaxH = Math.max(12, maxHeight);
-  while (size >= 8) {
+  while (size >= floor) {
     ctx.font = `bold ${size}px ${fontFamily}`;
     const lines = wrap(ctx, text, safeMaxW);
     const lineHeight = size * lhRatio;
     if (lines.length * lineHeight <= safeMaxH) {
-      return { lines, size, lineHeight };
+      return { lines, size, lineHeight, fits: true };
     }
-    size -= size > 18 ? 2 : 1;
+    size -= size > 20 ? 2 : 1;
   }
-  ctx.font = `bold 8px ${fontFamily}`;
-  return { lines: wrap(ctx, text, safeMaxW), size: 8, lineHeight: 8 * lhRatio };
+  ctx.font = `bold ${floor}px ${fontFamily}`;
+  const lines = wrap(ctx, text, safeMaxW);
+  return { lines, size: floor, lineHeight: floor * lhRatio, fits: lines.length * floor * lhRatio <= safeMaxH };
+}
+
+export function releaseCanvas(canvas: HTMLCanvasElement | null): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+const MAX_RENDER_WIDTH = 2048;
+const MAX_RENDER_HEIGHT = 4096;
+const LOW_MEM_RENDER_WIDTH = 1024;
+const LOW_MEM_RENDER_HEIGHT = 2048;
+
+export function getRenderScale(width: number, height: number, lowMemory = false): number {
+  const safeW = Math.max(1, width);
+  const safeH = Math.max(1, height);
+  const maxW = lowMemory ? LOW_MEM_RENDER_WIDTH : MAX_RENDER_WIDTH;
+  const maxH = lowMemory ? LOW_MEM_RENDER_HEIGHT : MAX_RENDER_HEIGHT;
+  return Math.min(1, maxW / safeW, maxH / safeH);
 }
 
 function drawBubblePath(
@@ -617,18 +644,33 @@ function rgbaFromHex(hex: string, alpha: number): string {
 export function renderPage(
   canvas: HTMLCanvasElement,
   page: MangaPage,
-  opts: { showOriginal: boolean; overlayStyle?: OverlayStyle },
+  opts: { showOriginal: boolean; overlayStyle?: OverlayStyle; fontScale?: number; lowMemory?: boolean },
   image?: HTMLImageElement,
 ): void {
-  canvas.width = page.width;
-  canvas.height = page.height;
+  const renderScale = getRenderScale(page.width, page.height, Boolean(opts.lowMemory));
+  const targetW = Math.max(1, Math.round(page.width * renderScale));
+  const targetH = Math.max(1, Math.round(page.height * renderScale));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
+
+  ctx.save();
+  ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
   if (image) {
     ctx.drawImage(image, 0, 0, page.width, page.height);
   }
   const style: OverlayStyle = opts.showOriginal ? "original" : opts.overlayStyle ?? "clean";
-  if (style === "original") return;
+  if (style === "original") {
+    ctx.restore();
+    return;
+  }
+
+  const fontScale = Math.max(0.85, Math.min(1.5, opts.fontScale ?? 1));
+  // Keep overlay text comfortably readable even when scaled down on ~375px phone screens.
+  const readableFloor = Math.round(Math.max(14, page.width * 0.022) * Math.min(1.2, fontScale));
 
   for (const b of page.bubbles) {
     if (!b.translation || !b.translation.trim()) continue;
@@ -644,7 +686,7 @@ export function renderPage(
             bgMode: b.bgMode ?? (shape === "sfx" ? "none" : "solid"),
           }
         : image
-          ? sampleBubbleStyle(ctx, b)
+          ? sampleBubbleStyle(ctx, b, renderScale)
           : {
               topColor: b.sampledBg ?? b.background,
               bottomColor: b.sampledBg ?? b.background,
@@ -656,10 +698,51 @@ export function renderPage(
 
     const bgMode: BubbleBgMode = b.bgMode ?? sampled.bgMode;
     const bleed = bgMode === "solid" ? 0.03 : 0.02;
-    const rx = Math.max(0, b.box.x - b.box.w * bleed);
-    const ry = Math.max(0, b.box.y - b.box.h * bleed);
-    const rw = Math.min(page.width - rx, b.box.w * (1 + bleed * 2));
-    const rh = Math.min(page.height - ry, b.box.h * (1 + bleed * 2));
+    let rx = Math.max(0, b.box.x - b.box.w * bleed);
+    let ry = Math.max(0, b.box.y - b.box.h * bleed);
+    let rw = Math.min(page.width - rx, b.box.w * (1 + bleed * 2));
+    let rh = Math.min(page.height - ry, b.box.h * (1 + bleed * 2));
+
+    const { ink, outline, needsOutline } = pickInkAndOutline(sampled.color, b.textColor);
+    const isThai = THAI_RE.test(b.translation);
+    const fontFamily = shape === "sfx"
+      ? (isThai ? '"Kanit", "Sarabun", sans-serif' : '"Comic Neue", cursive, sans-serif')
+      : '"Sarabun", sans-serif';
+    const maxW = shape === "ellipse" ? rw * 0.84 : rw * 0.92;
+    const maxH = shape === "ellipse" ? rh * 0.82 : rh * 0.92;
+    const autoCeiling = Math.min(
+      52,
+      Math.max(b.fontSize * (shape === "sfx" ? 1.35 : 1.25), Math.sqrt(Math.max(1, rw * rh)) * 0.18),
+    );
+    const startSize = Math.round(autoCeiling * fontScale);
+    const minSize = shape === "sfx" ? Math.round(readableFloor * 1.1) : readableFloor;
+    const { lines, size: fitted, lineHeight, fits } = fitText(
+      ctx,
+      b.translation,
+      maxW,
+      maxH,
+      startSize,
+      fontFamily,
+      minSize,
+    );
+
+    const totalH = lines.length * lineHeight;
+    // If text at the readable floor is slightly taller than a tiny bubble, expand
+    // the backdrop softly instead of shrinking the text to an unreadable 8px.
+    if (!fits && bgMode !== "none" && shape !== "sfx") {
+      const neededH = totalH + fitted * 0.8;
+      if (neededH > rh) {
+        const extra = neededH - rh;
+        ry = Math.max(0, ry - extra / 2);
+        rh = Math.min(page.height - ry, neededH);
+      }
+      const paddedW = Math.max(rw, maxW + fitted * 0.6);
+      if (paddedW > rw) {
+        const extraW = paddedW - rw;
+        rx = Math.max(0, rx - extraW / 2);
+        rw = Math.min(page.width - rx, paddedW);
+      }
+    }
 
     if (bgMode !== "none" && shape !== "sfx") {
       ctx.save();
@@ -689,16 +772,6 @@ export function renderPage(
       ctx.restore();
     }
 
-    const { ink, outline, needsOutline } = pickInkAndOutline(sampled.color, b.textColor);
-    const isThai = THAI_RE.test(b.translation);
-    const fontFamily = shape === "sfx"
-      ? (isThai ? '"Kanit", "Sarabun", sans-serif' : '"Comic Neue", cursive, sans-serif')
-      : '"Sarabun", sans-serif';
-    const maxW = shape === "ellipse" ? rw * 0.78 : rw * 0.88;
-    const maxH = shape === "ellipse" ? rh * 0.78 : rh * 0.88;
-    const startSize = Math.round(b.fontSize * (shape === "sfx" ? 1.25 : 1));
-    const { lines, size: fitted, lineHeight } = fitText(ctx, b.translation, maxW, maxH, startSize, fontFamily);
-
     ctx.save();
     ctx.font = `bold ${fitted}px ${fontFamily}`;
     ctx.textAlign = "center";
@@ -706,9 +779,8 @@ export function renderPage(
     ctx.lineJoin = "round";
     ctx.miterLimit = 2;
 
-    const totalH = lines.length * lineHeight;
-    const cx = b.box.x + b.box.w / 2;
-    const startY = b.box.y + b.box.h / 2 - totalH / 2 + lineHeight / 2;
+    const cx = rx + rw / 2;
+    const startY = ry + rh / 2 - totalH / 2 + lineHeight / 2;
 
     const shouldStroke = shape === "sfx" || bgMode === "frosted" || bgMode === "none" || style === "subtle" || needsOutline;
     if (shouldStroke) {
@@ -731,4 +803,6 @@ export function renderPage(
     });
     ctx.restore();
   }
+
+  ctx.restore();
 }

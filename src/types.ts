@@ -1,6 +1,7 @@
 export type SourceLanguage = "auto" | "ja" | "ko" | "zh" | "en";
 export type TargetLanguage = "th" | "en" | "ja" | "ko" | "zh" | "es" | "fr" | "de";
-export type MangaLayout = "webtoon" | "paged";
+export type MangaLayout = "webtoon" | "paged" | "single";
+export type ReadingDirection = "ltr" | "rtl";
 export type OverlayStyle = "clean" | "subtle" | "original";
 export type BubbleShape = "ellipse" | "rounded" | "rect" | "sfx";
 export type BubbleBgMode = "solid" | "frosted" | "none";
@@ -38,7 +39,10 @@ export interface Settings {
   concurrency: number;
   visionMaxDimension: number;
   mangaLayout: MangaLayout;
+  readingDirection: ReadingDirection;
   overlayStyle: OverlayStyle;
+  overlayFontScale: number;
+  lowMemoryMode: boolean;
 }
 
 export interface GlossaryEntry {
@@ -88,7 +92,7 @@ export interface Bubble {
 export interface MangaPage {
   id: string;
   index: number;
-  imageBlob: Blob;
+  imageBlob?: Blob;
   imageUrl: string;
   width: number;
   height: number;
