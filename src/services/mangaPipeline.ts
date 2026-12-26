@@ -18,13 +18,13 @@ import {
   normalizeBubbles,
   type VlmBubble,
 } from "@/prompts/mangaPrompt";
-import { isKnownGatedMangaHost, proxyFetchUrl } from "@/services/novelParser";
+import { isBotChallengeHtml, isKnownGatedMangaHost, proxyFetchUrl } from "@/services/novelParser";
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|avif|gif)(\?|$)/i;
 const NOISE = /logo|icon|banner|avatar|thumb/i;
 const THAI_RE = /[\u0E00-\u0E7F]/;
-const CHALLENGE_RE = /challenges\.cloudflare\.com\/turnstile|\/cdn-cgi\/challenge-platform|cf-turnstile|just a moment/i;
 const SPA_MOUNT_RE = /<div[^>]+id=["'](?:root|app|__next|__nuxt)["'][^>]*>\s*<\/div>/i;
+const GALLERY_PATH_RE = /\/gallery\/\d+/i;
 
 export function diagnoseEmptyMangaPage(html: string, pageUrl: string): string {
   let host = "this site";
@@ -36,7 +36,7 @@ export function diagnoseEmptyMangaPage(html: string, pageUrl: string): string {
   if (isKnownGatedMangaHost(pageUrl)) {
     return `${host} renders chapters dynamically in JavaScript and protects its API with token/anti-bot checks (e.g. Cloudflare Turnstile), so Open Local Reader cannot extract images from it automatically. Upload a CBZ/images instead, or use a static/ts_reader source.`;
   }
-  if (CHALLENGE_RE.test(html)) {
+  if (isBotChallengeHtml(html)) {
     return `${host} returned a bot-verification or JavaScript challenge page, so images could not be extracted automatically. Upload a CBZ/images or try another source.`;
   }
   if (SPA_MOUNT_RE.test(html)) {
@@ -95,9 +95,14 @@ function extractTsReaderImages(html: string, pageUrl: string): string[] {
 
 export function isMangaHtml(html: string, pageUrl: string): boolean {
   const payload = parseTsReaderPayload(html);
-  if (!payload) return false;
-  if (payload.is_novel === true) return false;
-  return extractTsReaderImages(html, pageUrl).length > 0;
+  if (payload) {
+    if (payload.is_novel === true) return false;
+    if (extractTsReaderImages(html, pageUrl).length > 0) return true;
+  }
+  if (GALLERY_PATH_RE.test(pageUrl) && extractImages(html, pageUrl).length >= 2) {
+    return true;
+  }
+  return false;
 }
 
 export function mangaSeriesKey(url: string): string {

@@ -62,6 +62,12 @@ describe("isMangaHtml & mangaSeriesKey", () => {
     expect(isMangaHtml(novelHtml, "https://example.com/novel-chapter-1/")).toBe(false);
   });
 
+  test("detects /gallery/<id>/ pages with multiple images", () => {
+    const html = `<html><body><img src="https://cdn.example.com/1.jpg"><img src="https://cdn.example.com/2.jpg"></body></html>`;
+    expect(isMangaHtml(html, "https://example.com/gallery/1796479/")).toBe(true);
+    expect(isMangaHtml(html, "https://example.com/novel/chapter-1/")).toBe(false);
+  });
+
   test("derives consistent series key across chapter numbers", () => {
     expect(mangaSeriesKey("https://kingofshojo.com/this-is-how-revenge-is-done-chapter-40/")).toBe(
       "kingofshojo.com/this-is-how-revenge-is-done",

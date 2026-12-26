@@ -67,6 +67,22 @@ describe("formatProxyError & errorMessage", () => {
     expect(msg).toContain("CBZ");
   });
 
+  test("explains Cloudflare bot-verification challenge on imhentai.xxx clearly", () => {
+    const url = "https://imhentai.xxx/gallery/1796479/";
+    const challengeHtml =
+      '<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt = {};</script></body></html>';
+    const msg = formatProxyError(403, "", challengeHtml, url);
+    expect(msg).toContain("imhentai.xxx");
+    expect(msg).toContain("bot-verification challenge");
+    expect(msg).toContain("HTTP 403");
+    expect(msg).toContain("CBZ");
+
+    expect(() => parseChapter(challengeHtml, url)).toThrow("bot-verification challenge");
+    expect(() =>
+      parseChapter('<html><body><img src="/1.jpg"><img src="/2.jpg"></body></html>', url),
+    ).toThrow("image gallery or manga");
+  });
+
   test("falls back to HTTP status for non-JSON responses on generic hosts", () => {
     const msg = formatProxyError(403, "", "Forbidden", "https://example.com/chapter-1");
     expect(msg).toContain("example.com");

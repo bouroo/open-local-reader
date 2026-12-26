@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Bubble, MangaLayout, MangaPage, OverlayStyle } from "@/types";
 import { releaseCanvas, renderPage } from "@/services/mangaPipeline";
+import { getImage } from "@/services/storage";
 import MangaEditor from "./MangaEditor";
 
 interface Props {
@@ -27,10 +28,15 @@ interface DragState {
   mode: "move" | "resize";
 }
 
+interface LoadedImageState {
+  url: string;
+  img: HTMLImageElement;
+}
+
 // Keep canvases mounted only when near the viewport so 100+ page webtoons stay
 // light instead of exhausting mobile GPU/tab memory.
 const LAZY_ROOT_MARGIN = "1200px 0px";
-const LOW_MEM_ROOT_MARGIN = "300px 0px";
+const LOW_MEM_ROOT_MARGIN = "450px 0px";
 
 export default function MangaCanvas({
   page,
@@ -47,17 +53,28 @@ export default function MangaCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
   const movedRef = useRef(false);
   const [inView, setInView] = useState(eager);
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<LoadedImageState | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [fallbackUrl, setFallbackUrl] = useState<{ pageId: string; url: string } | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [draftBoxes, setDraftBoxes] = useState<Record<string, Bubble["box"]>>({});
   const [pageShowOriginal, setPageShowOriginal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
+  const effectiveUrl = fallbackUrl?.pageId === page.id ? fallbackUrl.url : page.imageUrl;
   const shouldRender = eager || inView || editingId !== null;
-  const imageReady = shouldRender && loadedUrl === page.imageUrl;
+  const activeImg = shouldRender && loaded?.url === effectiveUrl ? loaded.img : null;
+  const imageReady = activeImg !== null;
+
+  useEffect(() => {
+    const owned = fallbackUrl?.url;
+    return () => {
+      if (owned) URL.revokeObjectURL(owned);
+    };
+  }, [fallbackUrl?.url]);
 
   useEffect(() => {
     if (eager) return;
@@ -71,6 +88,12 @@ export default function MangaCanvas({
         const entry = entries[0];
         if (!entry) return;
         setInView(entry.isIntersecting);
+        if (!entry.isIntersecting) {
+          // Clear loaded image state together with visibility so re-entering
+          // view always waits for the fresh HTMLImageElement before drawing.
+          setLoaded(null);
+          setLoadFailed(false);
+        }
       },
       { rootMargin: lowMemory ? LOW_MEM_ROOT_MARGIN : LAZY_ROOT_MARGIN },
     );
@@ -80,7 +103,6 @@ export default function MangaCanvas({
 
   useEffect(() => {
     if (!shouldRender) {
-      imgRef.current = null;
       releaseCanvas(canvasRef.current);
       return;
     }
@@ -89,23 +111,43 @@ export default function MangaCanvas({
     img.decoding = "async";
     img.onload = () => {
       if (cancelled) return;
-      imgRef.current = img;
-      setLoadedUrl(page.imageUrl);
+      setLoadFailed(false);
+      setLoaded({ url: effectiveUrl, img });
     };
-    img.src = page.imageUrl;
+    img.onerror = () => {
+      if (cancelled) return;
+      // If the original blob URL was invalidated, try re-hydrating from IndexedDB once.
+      if (!fallbackUrl || fallbackUrl.pageId !== page.id) {
+        void getImage(page.id).then((blob) => {
+          if (cancelled) return;
+          if (blob) {
+            const restored = URL.createObjectURL(blob);
+            setFallbackUrl({ pageId: page.id, url: restored });
+            setLoadFailed(false);
+          } else {
+            setLoaded(null);
+            setLoadFailed(true);
+          }
+        });
+      } else {
+        setLoaded(null);
+        setLoadFailed(true);
+      }
+    };
+    img.src = effectiveUrl;
     const canvas = canvasRef.current;
     return () => {
       cancelled = true;
       img.onload = null;
+      img.onerror = null;
       img.src = "";
-      imgRef.current = null;
       releaseCanvas(canvas);
     };
-  }, [page.imageUrl, shouldRender]);
+  }, [effectiveUrl, fallbackUrl, page.id, reloadNonce, shouldRender]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !imageReady) return;
+    if (!canvas || !activeImg) return;
     const previewPage: MangaPage = {
       ...page,
       bubbles: page.bubbles.map((b) => ({ ...b, box: draftBoxes[b.id] ?? b.box })),
@@ -114,9 +156,9 @@ export default function MangaCanvas({
       canvas,
       previewPage,
       { showOriginal: pageShowOriginal, overlayStyle, fontScale, lowMemory },
-      imgRef.current ?? undefined,
+      activeImg,
     );
-  }, [page, pageShowOriginal, overlayStyle, fontScale, lowMemory, draftBoxes, imageReady]);
+  }, [page, pageShowOriginal, overlayStyle, fontScale, lowMemory, draftBoxes, activeImg]);
 
   function handlePointerDown(e: React.PointerEvent, b: Bubble, mode: DragState["mode"]) {
     e.stopPropagation();
@@ -259,11 +301,33 @@ export default function MangaCanvas({
         }}
       >
         {shouldRender ? (
-          <canvas
-            ref={canvasRef}
-            className="block h-full w-full"
-            style={{ opacity: imageReady ? 1 : 0, transition: "opacity 160ms ease" }}
-          />
+          <>
+            <canvas
+              ref={canvasRef}
+              className="block h-full w-full"
+              style={{ opacity: imageReady ? 1 : 0, transition: "opacity 160ms ease" }}
+            />
+            {loadFailed && (
+              <div
+                className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <span>Could not display page {page.index + 1}.</span>
+                <button
+                  type="button"
+                  className="themed-btn px-3 py-1 text-xs"
+                  onClick={() => {
+                    setLoadFailed(false);
+                    setFallbackUrl(null);
+                    setLoaded(null);
+                    setReloadNonce((n) => n + 1);
+                  }}
+                >
+                  Retry image
+                </button>
+              </div>
+            )}
+          </>
         ) : (
           <div
             className="flex h-full w-full items-center justify-center text-xs"

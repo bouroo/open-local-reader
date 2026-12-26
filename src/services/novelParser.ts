@@ -49,6 +49,12 @@ export function proxyFetchUrl(url: string, referer?: string): string {
 }
 
 const SPA_GATED_HOSTS = ["mangafire.to"];
+const BOT_CHALLENGE_RE =
+  /challenges\.cloudflare\.com\/turnstile|\/cdn-cgi\/challenge-platform|_cf_chl_opt|cf-turnstile|<title>\s*just a moment\.\.\.\s*<\/title>/i;
+
+export function isBotChallengeHtml(html: string): boolean {
+  return BOT_CHALLENGE_RE.test(html);
+}
 
 export function isKnownGatedMangaHost(url: string): boolean {
   try {
@@ -86,6 +92,9 @@ export function formatProxyError(
   }
 
   const base = parsedError || statusText.trim() || `HTTP ${status}`;
+  if (isBotChallengeHtml(bodyText)) {
+    return `${host} returned a bot-verification challenge (${base}, e.g. Cloudflare "Just a moment..."), which Open Local Reader's proxy cannot bypass. Save the chapter locally as a CBZ or images and upload it instead, or use another source.`;
+  }
   if (isKnownGatedMangaHost(targetUrl) && (status === 403 || status === 404 || status === 503)) {
     return `${host} returned ${base} to the proxy. This site renders chapters client-side and protects its API with token/anti-bot checks (e.g. Cloudflare Turnstile), so it cannot be fetched automatically. Upload a CBZ/images or use a static/ts_reader source instead.`;
   }
@@ -175,6 +184,17 @@ export function parseChapter(html: string, url: string): ParsedChapter {
     }
   }
   if (paragraphs.length === 0) {
+    if (isBotChallengeHtml(html)) {
+      throw new Error(
+        `${hostname} returned a bot-verification challenge (e.g. Cloudflare "Just a moment..."), which Open Local Reader's proxy cannot bypass. Upload a CBZ/images or use another source.`,
+      );
+    }
+    const imgCount = doc.querySelectorAll("img").length;
+    if (/\/gallery\/\d+/i.test(url) || imgCount >= 5) {
+      throw new Error(
+        "No novel text found — this page looks like an image gallery or manga. Switch to Manga mode (or add a matching keyword under Settings → Manga URL keywords) and try again.",
+      );
+    }
     throw new Error("No chapter content found");
   }
 
