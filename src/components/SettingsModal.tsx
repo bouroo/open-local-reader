@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Profile, Settings, SourceLanguage, TargetLanguage } from "@/types";
 import { useSettings } from "@/settingsContext";
 import { fetchModels } from "@/services/llmClient";
@@ -33,6 +33,7 @@ export default function SettingsModal({ onClose }: Props) {
   const [models, setModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   const active = draft.profiles.find((p) => p.id === draft.activeProfileId) ?? draft.profiles[0];
 
@@ -94,16 +95,25 @@ export default function SettingsModal({ onClose }: Props) {
       <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-lg border border-neutral-300 bg-white shadow-xl dark:border-neutral-700 dark:bg-neutral-900">
         <div className="flex items-center justify-between border-b border-neutral-200 px-4 py-3 dark:border-neutral-800">
           <h2 className="text-lg font-semibold">Settings</h2>
-          <button
-            type="button"
-            className="rounded px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
-            onClick={onClose}
-          >
-            Close
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              onClick={() => bodyRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+            >
+              Top
+            </button>
+            <button
+              type="button"
+              className="rounded px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              onClick={onClose}
+            >
+              Close
+            </button>
+          </div>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-auto p-4 text-sm">
+        <div ref={bodyRef} className="flex-1 space-y-5 overflow-auto p-4 text-sm">
           <section>
             <h3 className="mb-2 font-semibold">API profiles</h3>
             <div className="mb-3 flex flex-wrap items-center gap-2">

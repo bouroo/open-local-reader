@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { GlossaryEntry } from "@/types";
 import { loadGlossary, saveGlossary } from "@/services/storage";
 
@@ -9,6 +9,7 @@ interface Props {
 
 export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
   const [entries, setEntries] = useState<GlossaryEntry[]>(() => loadGlossary(seriesKey).entries);
+  const listRef = useRef<HTMLDivElement>(null);
 
   function commit(next: GlossaryEntry[]) {
     setEntries(next);
@@ -23,18 +24,27 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
     <aside className="fixed right-0 top-0 z-40 flex h-full w-full max-w-md flex-col border-l border-neutral-300 bg-white p-4 shadow-xl dark:border-neutral-700 dark:bg-neutral-900">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-base font-semibold">Glossary</h2>
-        <button
-          type="button"
-          className="rounded px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          onClick={onClose}
-        >
-          Close
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            onClick={() => listRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+          >
+            Top
+          </button>
+          <button
+            type="button"
+            className="rounded px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            onClick={onClose}
+          >
+            Close
+          </button>
+        </div>
       </div>
       <p className="mb-3 text-xs opacity-70">
         Series: {seriesKey}. Names and terms are applied on the next translation.
       </p>
-      <div className="flex-1 space-y-2 overflow-auto">
+      <div ref={listRef} className="flex-1 space-y-2 overflow-auto">
         {entries.map((entry, i) => (
           <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-1">
             <input

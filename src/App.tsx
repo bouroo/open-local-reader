@@ -32,7 +32,15 @@ export default function App() {
   const [loading, setLoading] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [glossaryFor, setGlossaryFor] = useState<string | null>(null);
+  const [scrolled, setScrolled] = useState(false);
   const runIdRef = useRef(0);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 400);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   const update = useCallback((patch: Partial<Settings>) => {
     setSettings((prev) => {
@@ -375,6 +383,13 @@ export default function App() {
                 >
                   Next chapter
                 </button>
+                <button
+                  type="button"
+                  className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  onClick={() => window.scrollTo({ top: 0 })}
+                >
+                  Top
+                </button>
               </div>
               {manga.pages.map((page) => (
                 <MangaCanvas key={page.id} page={page} onBubbleChange={handleBubbleChange} />
@@ -388,6 +403,16 @@ export default function App() {
           )}
         </main>
 
+        {scrolled && (
+          <button
+            type="button"
+            aria-label="Go to top"
+            className="fixed bottom-4 right-4 z-30 rounded-full border border-neutral-300 bg-white px-3 py-2 text-xs shadow-lg hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          >
+            ↑ Top
+          </button>
+        )}
         {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
         {glossaryFor && <GlossaryDrawer seriesKey={glossaryFor} onClose={() => setGlossaryFor(null)} />}
       </div>
