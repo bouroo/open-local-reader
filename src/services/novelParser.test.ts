@@ -83,6 +83,17 @@ describe("formatProxyError & errorMessage", () => {
     ).toThrow("image gallery or manga");
   });
 
+  test("explains Cloudflare WAF block on en.hentai-one.com clearly", () => {
+    const url = "https://en.hentai-one.com/articles/4431428";
+    const wafHtml =
+      "<html><head><title>Attention Required! | Cloudflare</title></head><body><h1>Sorry, you have been blocked</h1></body></html>";
+    const msg = formatProxyError(403, "", wafHtml, url);
+    expect(msg).toContain("en.hentai-one.com");
+    expect(msg).toContain("firewall/WAF block");
+    expect(msg).toContain("HTTP 403");
+    expect(msg).toContain("CBZ");
+  });
+
   test("falls back to HTTP status for non-JSON responses on generic hosts", () => {
     const msg = formatProxyError(403, "", "Forbidden", "https://example.com/chapter-1");
     expect(msg).toContain("example.com");

@@ -51,9 +51,11 @@ export function proxyFetchUrl(url: string, referer?: string): string {
 const SPA_GATED_HOSTS = ["mangafire.to"];
 const BOT_CHALLENGE_RE =
   /challenges\.cloudflare\.com\/turnstile|\/cdn-cgi\/challenge-platform|_cf_chl_opt|cf-turnstile|<title>\s*just a moment\.\.\.\s*<\/title>/i;
+const WAF_BLOCK_RE =
+  /attention required!\s*\|\s*cloudflare|sorry,\s*you have been blocked/i;
 
 export function isBotChallengeHtml(html: string): boolean {
-  return BOT_CHALLENGE_RE.test(html);
+  return BOT_CHALLENGE_RE.test(html) || WAF_BLOCK_RE.test(html);
 }
 
 export function isKnownGatedMangaHost(url: string): boolean {
@@ -92,7 +94,10 @@ export function formatProxyError(
   }
 
   const base = parsedError || statusText.trim() || `HTTP ${status}`;
-  if (isBotChallengeHtml(bodyText)) {
+  if (WAF_BLOCK_RE.test(bodyText)) {
+    return `${host} blocked the proxy request with a Cloudflare firewall/WAF block (${base}, "Sorry, you have been blocked"), which Open Local Reader cannot bypass. Save the chapter locally as a CBZ or images and upload it instead, or use another source.`;
+  }
+  if (BOT_CHALLENGE_RE.test(bodyText)) {
     return `${host} returned a bot-verification challenge (${base}, e.g. Cloudflare "Just a moment..."), which Open Local Reader's proxy cannot bypass. Save the chapter locally as a CBZ or images and upload it instead, or use another source.`;
   }
   if (isKnownGatedMangaHost(targetUrl) && (status === 403 || status === 404 || status === 503)) {

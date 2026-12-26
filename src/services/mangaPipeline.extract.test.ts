@@ -78,19 +78,47 @@ describe("extractImages", () => {
     ]);
   });
 
-  test("rebuilds full gallery page list from #load_pages when g_th is missing", () => {
+  test("rebuilds full gallery page list from #load_pages preferring webp on imhentai", () => {
     const html = `<html><body>
-      <input type="hidden" id="load_dir" value="028">
-      <input type="hidden" id="load_id" value="xyz789">
+      <input type="hidden" id="load_server" value="11">
+      <input type="hidden" id="load_dir" value="033">
+      <input type="hidden" id="load_id" value="ql097scbua">
       <input type="hidden" id="load_pages" value="3">
       <div id="append_thumbs">
-        <img data-src="https://m7.imhentai.xxx/028/xyz789/1t.webp">
+        <img data-src="https://m11.imhentai.xxx/033/ql097scbua/1t.jpg" src="https://imhentai.xxx/images/load_error.png">
       </div>
     </body></html>`;
     expect(extractImages(html, "https://imhentai.xxx/gallery/1796479/")).toEqual([
-      "https://m7.imhentai.xxx/028/xyz789/1.webp",
-      "https://m7.imhentai.xxx/028/xyz789/2.webp",
-      "https://m7.imhentai.xxx/028/xyz789/3.webp",
+      "https://m11.imhentai.xxx/033/ql097scbua/1.webp",
+      "https://m11.imhentai.xxx/033/ql097scbua/2.webp",
+      "https://m11.imhentai.xxx/033/ql097scbua/3.webp",
+    ]);
+  });
+
+  test("extracts direct g_th object literal and skips thumb_flag / load_error noise", () => {
+    const html = `<html><body>
+      <input type="hidden" id="load_server" value="11">
+      <input type="hidden" id="load_dir" value="033">
+      <input type="hidden" id="load_id" value="ql097scbua">
+      <img class="thumb_flag" src="/images/jap.png">
+      <script>
+        var g_th = {"1":"w,1280,1800","2":"j,1280,1800,extra"};
+      </script>
+    </body></html>`;
+    expect(extractImages(html, "https://imhentai.xxx/gallery/1796479/")).toEqual([
+      "https://m11.imhentai.xxx/033/ql097scbua/1.webp",
+      "https://m11.imhentai.xxx/033/ql097scbua/2.jpg",
+    ]);
+  });
+
+  test("skips thumb_flag and load_error in generic img fallback", () => {
+    const html = `<html><body>
+      <img class="thumb_flag" src="/images/jap.png">
+      <img src="/images/load_error.png">
+      <img src="/uploads/001.jpg">
+    </body></html>`;
+    expect(extractImages(html, "https://example.com/ch/1/")).toEqual([
+      "https://example.com/uploads/001.jpg",
     ]);
   });
 });

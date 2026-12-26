@@ -21,7 +21,7 @@ import {
 import { isBotChallengeHtml, isKnownGatedMangaHost, proxyFetchUrl } from "@/services/novelParser";
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|avif|gif)(\?|$)/i;
-const NOISE = /logo|icon|banner|avatar|thumb/i;
+const NOISE = /logo|icon|banner|avatar|thumb|load_error|sharethis/i;
 const THAI_RE = /[\u0E00-\u0E7F]/;
 const SPA_MOUNT_RE = /<div[^>]+id=["'](?:root|app|__next|__nuxt)["'][^>]*>\s*<\/div>/i;
 const GALLERY_PATH_RE = /\/gallery\/\d+/i;
@@ -101,33 +101,47 @@ const GALLERY_EXT_MAP: Record<string, string> = {
   a: "avif",
 };
 
-const PARSE_JSON_RE = /\$\.parseJSON\(\s*(['"])([\s\S]*?)\1\s*\)/g;
+const PARSE_JSON_RE = /(?:\$|jQuery)?\.?parseJSON\(\s*(['"])([\s\S]*?)\1\s*\)|JSON\.parse\(\s*(['"])([\s\S]*?)\3\s*\)/g;
+const DIRECT_GTH_RE = /\bg_th\s*=\s*(\{[\s\S]*?\})\s*[;\n<]/g;
 const GALLERY_THUMB_FILE_RE = /\/(?:cover|\d+t?)\.(jpe?g|png|webp|avif|gif)(?:\?|$)/i;
-const GALLERY_META_VAL_RE = /^([jpgwa])(?:,\d+,\d+)?$/i;
+const GALLERY_META_VAL_RE = /^([jpgwa])(?:\s*,.*)?$/i;
+const IMHENTAI_HOSTS_RE = /(?:imhentai\.xxx|hentaiera\.com|hentairox\.com|hentaifox\.com|hentaienvy\.com|hentaizap\.com)$/i;
 
 function unescapeJsString(raw: string, quote: string): string {
   if (quote === "'") return raw.replace(/\\'/g, "'").replace(/\\\\/g, "\\");
   return raw.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
 }
 
+function validateGalleryObject(parsed: unknown): Record<string, string> | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+    if (/^\d+$/.test(k) && typeof v === "string" && GALLERY_META_VAL_RE.test(v.trim())) {
+      out[k] = v.trim();
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function parseGalleryMap(html: string): Record<string, string> | null {
   for (const match of html.matchAll(PARSE_JSON_RE)) {
-    const quote = match[1];
-    const body = unescapeJsString(match[2], quote);
-    let parsed: unknown;
+    const quote = match[1] ?? match[3];
+    const raw = match[2] ?? match[4];
+    if (!quote || !raw) continue;
+    const body = unescapeJsString(raw, quote);
     try {
-      parsed = JSON.parse(body);
+      const valid = validateGalleryObject(JSON.parse(body));
+      if (valid) return valid;
     } catch {
       continue;
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-    const entries = Object.entries(parsed as Record<string, unknown>);
-    if (entries.length === 0) continue;
-    const valid = entries.every(
-      ([k, v]) => /^\d+$/.test(k) && typeof v === "string" && GALLERY_META_VAL_RE.test(v.trim()),
-    );
-    if (valid) {
-      return Object.fromEntries(entries.map(([k, v]) => [k, String(v).trim()]));
+  }
+  for (const match of html.matchAll(DIRECT_GTH_RE)) {
+    try {
+      const valid = validateGalleryObject(JSON.parse(match[1]));
+      if (valid) return valid;
+    } catch {
+      continue;
     }
   }
   return null;
@@ -137,6 +151,7 @@ function findGalleryBaseUrl(html: string, pageUrl: string): { base: string; fall
   const doc = new DOMParser().parseFromString(html, "text/html");
   const loadDir = doc.querySelector("#load_dir")?.getAttribute("value")?.trim() || "";
   const loadId = doc.querySelector("#load_id")?.getAttribute("value")?.trim() || "";
+  const loadServer = doc.querySelector("#load_server")?.getAttribute("value")?.trim() || "";
   const expectedSegment = loadDir && loadId ? `/${loadDir}/${loadId}/` : "";
 
   const candidates = Array.from(
@@ -151,7 +166,7 @@ function findGalleryBaseUrl(html: string, pageUrl: string): { base: string; fall
       img.getAttribute("data-lazy-src") ||
       img.getAttribute("src") ||
       "";
-    if (!raw || /logo|icon|banner|avatar/i.test(raw)) return null;
+    if (!raw || NOISE.test(raw)) return null;
     const extMatch = raw.match(GALLERY_THUMB_FILE_RE);
     if (!extMatch) return null;
     try {
@@ -178,12 +193,36 @@ function findGalleryBaseUrl(html: string, pageUrl: string): { base: string; fall
       firstMatch = { base: info.base, fallbackExt: info.ext };
     }
   }
+
+  // Synthesize base URL from hidden inputs if no gallery thumbnail was present in HTML.
+  if (!firstMatch && loadServer && loadDir && loadId) {
+    try {
+      const host = new URL(pageUrl).hostname.replace(/^www\./i, "");
+      if (IMHENTAI_HOSTS_RE.test(host)) {
+        return { base: `https://m${loadServer}.${host}/${loadDir}/${loadId}/`, fallbackExt: "webp" };
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
   return firstMatch;
 }
 
+function parseGalleryPageCount(doc: Document): number {
+  const fromInput = Number(doc.querySelector("#load_pages")?.getAttribute("value") ?? "");
+  if (Number.isInteger(fromInput) && fromInput >= 1 && fromInput <= 2000) return fromInput;
+  const infoText = doc.querySelector(".galleries_info, .gallery_info, ul.galleries_info")?.textContent ?? "";
+  const pagesMatch = infoText.match(/\bpages?\s*:?\s*(\d{1,4})\b/i);
+  if (pagesMatch) {
+    const n = Number(pagesMatch[1]);
+    if (Number.isInteger(n) && n >= 1 && n <= 2000) return n;
+  }
+  return 0;
+}
+
 // Extracts full-resolution page URLs from imhentai-family galleries (which store
-// the complete page map in inline `$.parseJSON(...)` while the initial HTML DOM
-// only renders a subset of low-res preview thumbnails like `1t.jpg`, `cover.jpg`).
+// the complete page map in inline `g_th` while the initial HTML DOM only renders
+// a subset of low-res preview thumbnails like `1t.jpg`, `cover.jpg`).
 function extractImhentaiImages(html: string, pageUrl: string): string[] {
   const galleryMap = parseGalleryMap(html);
   const baseInfo = findGalleryBaseUrl(html, pageUrl);
@@ -203,16 +242,23 @@ function extractImhentaiImages(html: string, pageUrl: string): string[] {
     if (urls.length > 0) return urls;
   }
 
-  // Fallback if inline page map is absent: rebuild full sequence from #load_pages.
+  // Fallback if inline page map is absent: rebuild full sequence from #load_pages
+  // (prefer .webp on modern imhentai mirrors; loadProxyImage falls back on 404).
   const doc = new DOMParser().parseFromString(html, "text/html");
-  const countRaw = doc.querySelector("#load_pages")?.getAttribute("value") ?? "";
-  const count = Number(countRaw);
+  const count = parseGalleryPageCount(doc);
   const hasLoadIdentity = Boolean(
     doc.querySelector("#load_dir")?.getAttribute("value") &&
       doc.querySelector("#load_id")?.getAttribute("value"),
   );
-  if (hasLoadIdentity && Number.isInteger(count) && count >= 1 && count <= 2000) {
-    return Array.from({ length: count }, (_, i) => `${baseInfo.base}${i + 1}.${baseInfo.fallbackExt || "jpg"}`);
+  if (hasLoadIdentity && count >= 1) {
+    let defaultExt = baseInfo.fallbackExt || "jpg";
+    try {
+      const host = new URL(pageUrl).hostname.replace(/^www\./i, "");
+      if (IMHENTAI_HOSTS_RE.test(host)) defaultExt = "webp";
+    } catch {
+      // keep fallbackExt
+    }
+    return Array.from({ length: count }, (_, i) => `${baseInfo.base}${i + 1}.${defaultExt}`);
   }
 
   return [];
@@ -294,6 +340,7 @@ export function extractImages(html: string, pageUrl: string): string[] {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const urls: string[] = [];
   for (const img of Array.from(doc.querySelectorAll("img"))) {
+    if (img.classList.contains("thumb_flag")) continue;
     const raw =
       img.getAttribute("data-src") ||
       img.getAttribute("data-lazy-src") ||
@@ -343,11 +390,33 @@ export async function loadPageObjectUrl(
   return { blob, url, ...dims };
 }
 
+const FALLBACK_EXTS = ["webp", "jpg", "png", "gif", "avif"];
+
 export async function loadProxyImage(
   imageUrl: string,
   pageUrl: string,
 ): Promise<{ blob: Blob; url: string; width: number; height: number }> {
-  return loadPageObjectUrl(proxyFetchUrl(imageUrl, pageUrl));
+  try {
+    return await loadPageObjectUrl(proxyFetchUrl(imageUrl, pageUrl));
+  } catch (err) {
+    const status = err && typeof err === "object" && "status" in err ? Number(err.status) : 0;
+    const match = imageUrl.match(/^(.*\/)(\d+)\.(webp|jpe?g|png|gif|avif)(\?.*)?$/i);
+    if (status !== 404 || !match || !IMHENTAI_HOSTS_RE.test(new URL(imageUrl).hostname)) {
+      throw err;
+    }
+    const [, prefix, pageNum, currentExt, query = ""] = match;
+    const normalizedCurrent = currentExt.toLowerCase() === "jpeg" ? "jpg" : currentExt.toLowerCase();
+    for (const ext of FALLBACK_EXTS) {
+      if (ext === normalizedCurrent) continue;
+      try {
+        return await loadPageObjectUrl(proxyFetchUrl(`${prefix}${pageNum}.${ext}${query}`, pageUrl));
+      } catch (nextErr) {
+        const nextStatus = nextErr && typeof nextErr === "object" && "status" in nextErr ? Number(nextErr.status) : 0;
+        if (nextStatus !== 404) throw nextErr;
+      }
+    }
+    throw err;
+  }
 }
 
 function imageDimensions(url: string): Promise<{ width: number; height: number }> {
