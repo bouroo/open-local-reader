@@ -1,5 +1,6 @@
 import { Readability } from "@mozilla/readability";
 import type { LlmError, Paragraph } from "@/types";
+import { createTimeoutScope } from "@/utils/timeoutSignal";
 
 const ALLOWED_TAGS: Record<string, true> = { em: true, i: true, b: true, strong: true };
 
@@ -109,12 +110,19 @@ export function formatProxyError(
   return `Failed to fetch ${host} (${base}).`;
 }
 
-export async function fetchHtml(url: string): Promise<string> {
+export async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
+  const scope = createTimeoutScope(25_000, signal);
   let res: Response;
   try {
-    res = await fetch(proxyFetchUrl(url, url));
+    res = await fetch(proxyFetchUrl(url, url), { signal: scope.signal });
   } catch (err) {
+    if (scope.didTimeout()) {
+      throw { status: 504, message: `Timed out fetching ${url}` } satisfies LlmError;
+    }
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw { status: 0, message: err instanceof Error ? err.message : "Network error" } satisfies LlmError;
+  } finally {
+    scope.dispose();
   }
   if (!res.ok) {
     let bodyText = "";

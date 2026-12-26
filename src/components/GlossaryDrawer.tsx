@@ -10,13 +10,19 @@ interface Props {
 export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
   const [entries, setEntries] = useState<GlossaryEntry[]>(() => loadGlossary(seriesKey).entries);
   const listRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (opener?.isConnected) opener.focus();
+    };
   }, [onClose]);
 
   function commit(next: GlossaryEntry[]) {
@@ -48,7 +54,7 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
             >
               Top
             </button>
-            <button type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={onClose}>
+            <button ref={closeBtnRef} type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={onClose}>
               Close
             </button>
           </div>

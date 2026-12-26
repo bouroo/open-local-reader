@@ -19,6 +19,7 @@ import {
   type VlmBubble,
 } from "@/prompts/mangaPrompt";
 import { isBotChallengeHtml, isKnownGatedMangaHost, proxyFetchUrl } from "@/services/novelParser";
+import { createTimeoutScope } from "@/utils/timeoutSignal";
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|avif|gif)(\?|$)/i;
 const NOISE = /logo|icon|banner|avatar|thumb|load_error|sharethis/i;
@@ -416,17 +417,36 @@ export async function unzipCbz(file: File): Promise<File[]> {
   return files;
 }
 
+const IMAGE_TIMEOUT_MS = 25_000;
+
 export async function loadPageObjectUrl(
   src: string,
+  signal?: AbortSignal,
 ): Promise<{ blob: Blob; url: string; width: number; height: number }> {
-  const res = await fetch(src);
+  const scope = createTimeoutScope(IMAGE_TIMEOUT_MS, signal);
+  let res: Response;
+  try {
+    res = await fetch(src, { signal: scope.signal });
+  } catch (err) {
+    if (scope.didTimeout()) {
+      throw { status: 504, message: "Image download timed out" } satisfies LlmError;
+    }
+    throw err;
+  } finally {
+    scope.dispose();
+  }
   if (!res.ok) {
     throw { status: res.status, message: res.statusText || `HTTP ${res.status}` } satisfies LlmError;
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
-  const dims = await imageDimensions(url);
-  return { blob, url, ...dims };
+  try {
+    const dims = await imageDimensions(url);
+    return { blob, url, ...dims };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
 }
 
 const FALLBACK_EXTS = ["webp", "jpg", "png", "gif", "avif"];
@@ -434,22 +454,32 @@ const FALLBACK_EXTS = ["webp", "jpg", "png", "gif", "avif"];
 export async function loadProxyImage(
   imageUrl: string,
   pageUrl: string,
+  signal?: AbortSignal,
 ): Promise<{ blob: Blob; url: string; width: number; height: number }> {
   try {
-    return await loadPageObjectUrl(proxyFetchUrl(imageUrl, pageUrl));
+    return await loadPageObjectUrl(proxyFetchUrl(imageUrl, pageUrl), signal);
   } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
     const status = err && typeof err === "object" && "status" in err ? Number(err.status) : 0;
     const match = imageUrl.match(/^(.*\/)(\d+)\.(webp|jpe?g|png|gif|avif)(\?.*)?$/i);
-    if (status !== 404 || !match || !IMHENTAI_HOSTS_RE.test(new URL(imageUrl).hostname)) {
+    let host = "";
+    try {
+      host = new URL(imageUrl).hostname;
+    } catch {
+      throw err;
+    }
+    if (status !== 404 || !match || !IMHENTAI_HOSTS_RE.test(host)) {
       throw err;
     }
     const [, prefix, pageNum, currentExt, query = ""] = match;
     const normalizedCurrent = currentExt.toLowerCase() === "jpeg" ? "jpg" : currentExt.toLowerCase();
     for (const ext of FALLBACK_EXTS) {
       if (ext === normalizedCurrent) continue;
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       try {
-        return await loadPageObjectUrl(proxyFetchUrl(`${prefix}${pageNum}.${ext}${query}`, pageUrl));
+        return await loadPageObjectUrl(proxyFetchUrl(`${prefix}${pageNum}.${ext}${query}`, pageUrl), signal);
       } catch (nextErr) {
+        if (nextErr instanceof DOMException && nextErr.name === "AbortError") throw nextErr;
         const nextStatus = nextErr && typeof nextErr === "object" && "status" in nextErr ? Number(nextErr.status) : 0;
         if (nextStatus !== 404) throw nextErr;
       }
@@ -461,8 +491,20 @@ export async function loadProxyImage(
 function imageDimensions(url: string): Promise<{ width: number; height: number }> {
   const { promise, resolve, reject } = Promise.withResolvers<{ width: number; height: number }>();
   const img = new Image();
-  img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-  img.onerror = () => reject(new Error("Image failed to load"));
+  const cleanup = () => {
+    img.onload = null;
+    img.onerror = null;
+    img.src = "";
+  };
+  img.onload = () => {
+    const dims = { width: img.naturalWidth, height: img.naturalHeight };
+    cleanup();
+    resolve(dims);
+  };
+  img.onerror = () => {
+    cleanup();
+    reject(new Error("Image failed to load"));
+  };
   img.src = url;
   return promise;
 }

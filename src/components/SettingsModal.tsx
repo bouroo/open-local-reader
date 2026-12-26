@@ -83,13 +83,19 @@ export default function SettingsModal({ onClose }: Props) {
   const [modelFilter, setModelFilter] = useState("");
   const [showBrowser, setShowBrowser] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (opener?.isConnected) opener.focus();
+    };
   }, [onClose]);
 
   const active = draft.profiles.find((p) => p.id === draft.activeProfileId) ?? draft.profiles[0];
@@ -195,7 +201,7 @@ export default function SettingsModal({ onClose }: Props) {
             >
               Top
             </button>
-            <button type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={onClose}>
+            <button ref={closeBtnRef} type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={onClose}>
               Close
             </button>
           </div>

@@ -2,6 +2,7 @@ import { validateUrl } from "./proxy";
 
 const MAX_REQUEST_BYTES = 25 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
+const LLM_TIMEOUT_MS = 120_000;
 const ALLOWED_HEADERS = ["authorization", "content-type", "accept"];
 
 // Same-origin only: clients run on the same deployment origin and browsers
@@ -43,13 +44,26 @@ async function handle(request: Request): Promise<Response> {
   let upstream: Response | null = null;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS);
     try {
-      upstream = await fetch(current.toString(), { method, headers: forwarded, body, redirect: "manual" });
-    } catch {
+      upstream = await fetch(current.toString(), {
+        method,
+        headers: forwarded,
+        body,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+    } catch (err) {
+      const isTimeout = err instanceof DOMException && err.name === "AbortError";
       return jsonError(
-        502,
-        `Could not reach ${current.origin} — check the URL and whether the endpoint is reachable`,
+        isTimeout ? 504 : 502,
+        isTimeout
+          ? `Request to ${current.origin} timed out`
+          : `Could not reach ${current.origin} — check the URL and whether the endpoint is reachable`,
       );
+    } finally {
+      clearTimeout(timer);
     }
     if (upstream.status >= 520 && upstream.status <= 530) {
       return jsonError(

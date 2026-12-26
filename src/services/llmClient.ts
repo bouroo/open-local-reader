@@ -1,6 +1,7 @@
 import type { LlmError, ModelInfo, Profile } from "@/types";
 import { localAddressSpace, localBlockedMessage } from "@/utils/localEndpoint";
 import { parseModelInfo } from "@/utils/modelCapabilities";
+import { createTimeoutScope } from "@/utils/timeoutSignal";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -12,6 +13,8 @@ export type ContentPart =
   | { type: "image_url"; image_url: { url: string } };
 
 const RELAY_PATH = "/api/llm";
+const MODELS_TIMEOUT_MS = 20_000;
+const CHAT_TIMEOUT_MS = 120_000;
 const RESPONSE_FORMAT_RE = /response_format|json_object|json schema|structured.?output|not supported.*format/i;
 const VISION_UNSUPPORTED_RE =
   /(no vision|text[- ]only|image_url|multimodal|modalit(?:y|ies)|content.*must be a string|invalid content type|(?:does not support|not support|unsupported|cannot process).*(?:image|vision)|(?:image|vision).*(?:not supported|unsupported|not allowed|disabled|required))/i;
@@ -21,6 +24,14 @@ function networkError(endpoint: string): LlmError {
     status: 0,
     code: "network",
     message: `Could not reach ${endpoint} — check the URL, CORS, and whether the endpoint is reachable from this origin.`,
+  };
+}
+
+function timeoutError(endpoint: string, timeoutMs: number): LlmError {
+  return {
+    status: 504,
+    code: "network",
+    message: `Request to ${endpoint} timed out after ${Math.round(timeoutMs / 1000)}s.`,
   };
 }
 
@@ -187,57 +198,72 @@ function buildHeaders(apiKey: string, json: boolean): Record<string, string> {
   return headers;
 }
 
-async function request(endpoint: string, path: string, init: RequestInit): Promise<Response> {
+async function request(
+  endpoint: string,
+  path: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
   const url = `${endpoint}${path}`;
   const space = localAddressSpace(endpoint);
-  const directInit: TargetAddressSpaceInit = space ? { ...init, targetAddressSpace: space } : init;
+  const scope = createTimeoutScope(timeoutMs, init.signal);
   try {
-    return await fetch(url, directInit);
-  } catch (err) {
-    if (isAbortError(err)) throw err;
-    if (space) {
-      throw { status: 0, code: "network", message: localBlockedMessage(endpoint, space) } satisfies LlmError;
-    }
-  }
-
-  let res: Response;
-  try {
-    const headers = new Headers(init.headers);
-    headers.set("x-llm-target", url);
-    res = await fetch(RELAY_PATH, {
-      method: init.method ?? "GET",
-      headers,
-      body: init.body,
-      signal: init.signal,
-    });
-  } catch (err) {
-    if (isAbortError(err)) throw err;
-    throw networkError(endpoint);
-  }
-
-  if (res.status === 403) {
-    const clone = res.clone();
-    let blocked = false;
+    const directInit: TargetAddressSpaceInit = space
+      ? { ...init, signal: scope.signal, targetAddressSpace: space }
+      : { ...init, signal: scope.signal };
     try {
-      const body = (await clone.json()) as { error?: { message?: string } };
-      blocked = body.error?.message === "Host not allowed";
-    } catch {
-      // Upstream 403 with a non-record body; pass it through.
+      return await fetch(url, directInit);
+    } catch (err) {
+      if (scope.didTimeout()) throw timeoutError(endpoint, timeoutMs);
+      if (isAbortError(err)) throw err;
+      if (space) {
+        throw { status: 0, code: "network", message: localBlockedMessage(endpoint, space) } satisfies LlmError;
+      }
     }
-    if (blocked) throw networkError(endpoint);
+
+    let res: Response;
+    try {
+      const headers = new Headers(init.headers);
+      headers.set("x-llm-target", url);
+      res = await fetch(RELAY_PATH, {
+        method: init.method ?? "GET",
+        headers,
+        body: init.body,
+        signal: scope.signal,
+      });
+    } catch (err) {
+      if (scope.didTimeout()) throw timeoutError(endpoint, timeoutMs);
+      if (isAbortError(err)) throw err;
+      throw networkError(endpoint);
+    }
+
+    if (res.status === 403) {
+      const clone = res.clone();
+      let blocked = false;
+      try {
+        const body = (await clone.json()) as { error?: { message?: string } };
+        blocked = body.error?.message === "Host not allowed";
+      } catch {
+        // Upstream 403 with a non-record body; pass it through.
+      }
+      if (blocked) throw networkError(endpoint);
+    }
+    return res;
+  } finally {
+    scope.dispose();
   }
-  return res;
 }
 
 async function requestWithRetry(
   endpoint: string,
   path: string,
   init: RequestInit,
+  timeoutMs = CHAT_TIMEOUT_MS,
   maxRetries = 1,
 ): Promise<Response> {
   let attempt = 0;
   while (true) {
-    const res = await request(endpoint, path, init);
+    const res = await request(endpoint, path, init, timeoutMs);
     if (!isRetryableStatus(res.status) || attempt >= maxRetries) {
       return res;
     }
@@ -250,9 +276,14 @@ async function requestWithRetry(
 
 export async function fetchModels(p: Profile): Promise<ModelInfo[]> {
   const endpoint = p.baseUrl.replace(/\/+$/, "");
-  const res = await request(endpoint, "/models", {
-    headers: buildHeaders(p.apiKey, false),
-  });
+  const res = await request(
+    endpoint,
+    "/models",
+    {
+      headers: buildHeaders(p.apiKey, false),
+    },
+    MODELS_TIMEOUT_MS,
+  );
   if (!res.ok) throw await errorFromResponse(res, "models");
   const body = (await res.json()) as { data?: unknown[]; models?: unknown[] };
   const rawList = Array.isArray(body.data) ? body.data : Array.isArray(body.models) ? body.models : [];

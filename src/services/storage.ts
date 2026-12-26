@@ -73,7 +73,11 @@ export function loadSettings(): Settings {
 }
 
 export function saveSettings(settings: Settings): void {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Storage quota exceeded or blocked (e.g. private browsing); keep in-memory state working.
+  }
 }
 
 export function loadGlossary(seriesKey: string): Glossary {
@@ -88,7 +92,11 @@ export function loadGlossary(seriesKey: string): Glossary {
 }
 
 export function saveGlossary(glossary: Glossary): void {
-  localStorage.setItem(GLOSSARY_PREFIX + glossary.seriesKey, JSON.stringify(glossary));
+  try {
+    localStorage.setItem(GLOSSARY_PREFIX + glossary.seriesKey, JSON.stringify(glossary));
+  } catch {
+    // Storage quota exceeded or blocked.
+  }
 }
 
 export function loadRecentUrls(): string[] {
@@ -103,9 +111,13 @@ export function loadRecentUrls(): string[] {
 }
 
 export function pushRecentUrl(url: string): void {
-  const list = loadRecentUrls().filter((u) => u !== url);
-  list.unshift(url);
-  localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, MAX_RECENT)));
+  try {
+    const list = loadRecentUrls().filter((u) => u !== url);
+    list.unshift(url);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, MAX_RECENT)));
+  } catch {
+    // Storage quota exceeded or blocked.
+  }
 }
 
 export interface OLTDB extends DBSchema {

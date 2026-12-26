@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { onRequestGet } from "./proxy";
+import { onRequestGet, onRequestHead } from "./proxy";
 
 async function statusFor(url: string): Promise<number> {
   const request = new Request(`https://example.test/api/proxy?url=${encodeURIComponent(url)}`);
@@ -49,5 +49,11 @@ describe("proxy SSRF guard", () => {
     const request = new Request("https://example.test/api/proxy");
     const res = await onRequestGet({ request } as unknown as Parameters<typeof onRequestGet>[0]);
     expect(res.status).toBe(400);
+  });
+
+  test("HEAD returns 405", async () => {
+    const request = new Request("https://example.test/api/proxy?url=https://example.com/", { method: "HEAD" });
+    const res = await onRequestHead({ request } as unknown as Parameters<typeof onRequestHead>[0]);
+    expect(res.status).toBe(405);
   });
 });

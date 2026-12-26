@@ -85,5 +85,19 @@ describe("storage localStorage round-trips", () => {
     expect(loaded.overlayFontScale).toBe(1.5);
     expect(loaded.lowMemoryMode).toBe(true);
   });
+
+  test("write helpers do not throw when localStorage.setItem fails", () => {
+    const original = globalThis.localStorage.setItem;
+    globalThis.localStorage.setItem = () => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    };
+    try {
+      expect(() => saveSettings(DEFAULT_SETTINGS)).not.toThrow();
+      expect(() => saveGlossary({ seriesKey: "s", entries: [] })).not.toThrow();
+      expect(() => pushRecentUrl("https://example.com/chapter-1")).not.toThrow();
+    } finally {
+      globalThis.localStorage.setItem = original;
+    }
+  });
 });
 

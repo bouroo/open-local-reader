@@ -6,8 +6,31 @@ const CORS: Record<string, string> = {
 
 const MAX_BYTES = 25 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
+const UPSTREAM_TIMEOUT_MS = 20_000;
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+
+function createTimeoutSignal(ms: number): { signal: AbortSignal; cancel: () => void } {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), ms);
+  return { signal: controller.signal, cancel: () => clearTimeout(id) };
+}
+
+function limitStream(body: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+  let received = 0;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (received > maxBytes) {
+          controller.error(new Error("Upstream body too large"));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+}
 
 function jsonError(status: number, error: string): Response {
   return new Response(JSON.stringify({ error }), {
@@ -108,6 +131,7 @@ export function validateUrl(raw: string): { url: URL } | { error: string; status
 }
 
 export const onRequestOptions: PagesFunction = () => new Response(null, { status: 204, headers: CORS });
+export const onRequestHead: PagesFunction = () => jsonError(405, "Method not allowed");
 
 export const onRequestGet: PagesFunction = async ({ request }) => {
   const incoming = new URL(request.url);
@@ -121,17 +145,22 @@ export const onRequestGet: PagesFunction = async ({ request }) => {
   let upstream: Response | null = null;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const timer = createTimeoutSignal(UPSTREAM_TIMEOUT_MS);
     try {
       upstream = await fetch(current.toString(), {
         redirect: "manual",
+        signal: timer.signal,
         headers: {
           "user-agent": USER_AGENT,
           referer,
           accept: "*/*",
         },
       });
-    } catch {
-      return jsonError(502, "Upstream fetch failed");
+    } catch (err) {
+      const isTimeout = err instanceof DOMException && err.name === "AbortError";
+      return jsonError(isTimeout ? 504 : 502, isTimeout ? "Upstream request timed out" : "Upstream fetch failed");
+    } finally {
+      timer.cancel();
     }
     if (upstream.status >= 520 && upstream.status <= 530) {
       return jsonError(502, "Upstream fetch failed");
@@ -153,13 +182,14 @@ export const onRequestGet: PagesFunction = async ({ request }) => {
   const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
   if (upstream.status < 200 || upstream.status >= 300) {
     const body = await upstream.text();
-    return new Response(body, {
+    return new Response(body.slice(0, 256 * 1024), {
       status: upstream.status,
       headers: { ...CORS, "content-type": contentType },
     });
   }
 
-  return new Response(upstream.body, {
+  const safeBody = upstream.body ? limitStream(upstream.body, MAX_BYTES) : null;
+  return new Response(safeBody, {
     status: upstream.status,
     headers: {
       ...CORS,

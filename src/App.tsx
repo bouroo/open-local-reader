@@ -156,78 +156,83 @@ export default function App() {
 
         if (queue.length === 0) return;
 
-        await mapLimit(queue, concurrency, async (page) => {
-          if (runId !== runIdRef.current || controller.signal.aborted || fatalMessage) return;
-
-          setManga((prev) => {
-            if (!prev || prev.id !== base.url) return prev;
-            return {
-              ...prev,
-              pages: prev.pages.map((p) =>
-                p.id === page.id ? { ...p, status: "translating", error: undefined } : p,
-              ),
-            };
-          });
-
-          try {
-            const pageBlob = page.imageBlob ?? (await getImage(page.id));
-            if (!pageBlob) throw new Error(`Image data for page ${page.index + 1} is unavailable.`);
-            const bubbles = await detectBubbles(
-              profile,
-              { width: page.width, height: page.height, blob: pageBlob },
-              curSettings.sourceLanguage,
-              curSettings.targetLanguage,
-              glossary,
-              base.title,
-              controller.signal,
-              maxDim,
-            );
-            if (runId !== runIdRef.current || controller.signal.aborted) return;
+        await mapLimit(
+          queue,
+          concurrency,
+          async (page) => {
+            if (runId !== runIdRef.current || controller.signal.aborted || fatalMessage) return;
 
             setManga((prev) => {
               if (!prev || prev.id !== base.url) return prev;
-              const next: MangaChapter = {
+              return {
                 ...prev,
                 pages: prev.pages.map((p) =>
-                  p.id === page.id ? { ...p, bubbles, status: "done", error: undefined } : p,
+                  p.id === page.id ? { ...p, status: "translating", error: undefined } : p,
                 ),
               };
-              mangaRef.current = next;
-              void putManga(next);
-              const done = next.pages.filter((p) => p.status === "done").length;
-              const failed = next.pages.filter((p) => p.status === "error").length;
-              setMangaProgress((mp) =>
-                mp ? { ...mp, translated: done, failed } : { downloaded: next.pages.length, translated: done, failed, total: next.pages.length },
-              );
-              return next;
             });
-          } catch (err) {
-            if (err instanceof DOMException && err.name === "AbortError") return;
-            if (runId !== runIdRef.current) return;
-            const msg = errorMessage(err);
-            setError(msg);
-            setManga((prev) => {
-              if (!prev || prev.id !== base.url) return prev;
-              const next: MangaChapter = {
-                ...prev,
-                pages: prev.pages.map((p) =>
-                  p.id === page.id ? { ...p, status: "error", error: msg } : p,
-                ),
-              };
-              mangaRef.current = next;
-              const done = next.pages.filter((p) => p.status === "done").length;
-              const failed = next.pages.filter((p) => p.status === "error").length;
-              setMangaProgress((mp) =>
-                mp ? { ...mp, translated: done, failed } : { downloaded: next.pages.length, translated: done, failed, total: next.pages.length },
+
+            try {
+              const pageBlob = page.imageBlob ?? (await getImage(page.id));
+              if (!pageBlob) throw new Error(`Image data for page ${page.index + 1} is unavailable.`);
+              const bubbles = await detectBubbles(
+                profile,
+                { width: page.width, height: page.height, blob: pageBlob },
+                curSettings.sourceLanguage,
+                curSettings.targetLanguage,
+                glossary,
+                base.title,
+                controller.signal,
+                maxDim,
               );
-              return next;
-            });
-            if (isFatalLlmError(err)) {
-              fatalMessage = msg;
-              controller.abort();
+              if (runId !== runIdRef.current || controller.signal.aborted) return;
+
+              setManga((prev) => {
+                if (!prev || prev.id !== base.url) return prev;
+                const next: MangaChapter = {
+                  ...prev,
+                  pages: prev.pages.map((p) =>
+                    p.id === page.id ? { ...p, bubbles, status: "done", error: undefined } : p,
+                  ),
+                };
+                mangaRef.current = next;
+                void putManga(next);
+                const done = next.pages.filter((p) => p.status === "done").length;
+                const failed = next.pages.filter((p) => p.status === "error").length;
+                setMangaProgress((mp) =>
+                  mp ? { ...mp, translated: done, failed } : { downloaded: next.pages.length, translated: done, failed, total: next.pages.length },
+                );
+                return next;
+              });
+            } catch (err) {
+              if (err instanceof DOMException && err.name === "AbortError") return;
+              if (runId !== runIdRef.current) return;
+              const msg = errorMessage(err);
+              setError(msg);
+              setManga((prev) => {
+                if (!prev || prev.id !== base.url) return prev;
+                const next: MangaChapter = {
+                  ...prev,
+                  pages: prev.pages.map((p) =>
+                    p.id === page.id ? { ...p, status: "error", error: msg } : p,
+                  ),
+                };
+                mangaRef.current = next;
+                const done = next.pages.filter((p) => p.status === "done").length;
+                const failed = next.pages.filter((p) => p.status === "error").length;
+                setMangaProgress((mp) =>
+                  mp ? { ...mp, translated: done, failed } : { downloaded: next.pages.length, translated: done, failed, total: next.pages.length },
+                );
+                return next;
+              });
+              if (isFatalLlmError(err)) {
+                fatalMessage = msg;
+                controller.abort();
+              }
             }
-          }
-        });
+          },
+          controller.signal,
+        );
       } finally {
         if (abortRef.current === controller) abortRef.current = null;
         if (runId === runIdRef.current) {
@@ -240,7 +245,7 @@ export default function App() {
   );
 
   const loadMangaFromHtml = useCallback(
-    async (url: string, html: string, runId: number) => {
+    async (url: string, html: string, runId: number, signal?: AbortSignal) => {
       setError(null);
       setLoading("Extracting manga pages…");
       try {
@@ -253,7 +258,7 @@ export default function App() {
         const nav = extractMangaNav(html, url);
         const seriesKey = mangaSeriesKey(url);
         const cached = await getManga(url);
-        if (runId !== runIdRef.current) return;
+        if (runId !== runIdRef.current || signal?.aborted) return;
 
         pushRecentUrl(url);
         setMangaProgress({ downloaded: 0, translated: 0, failed: 0, total: images.length });
@@ -274,61 +279,66 @@ export default function App() {
         setManga(initial);
 
         const downloadConcurrency = settingsRef.current.lowMemoryMode ? 1 : 3;
-        await mapLimit(images, downloadConcurrency, async (imageUrl, index) => {
-          if (runId !== runIdRef.current) return;
-          const pageId = `${url}#${index}`;
-          const cachedPage = cached?.pages.find((p) => p.id === pageId);
-          let objectUrl: string;
-          let width: number;
-          let height: number;
+        await mapLimit(
+          images,
+          downloadConcurrency,
+          async (imageUrl, index) => {
+            if (runId !== runIdRef.current || signal?.aborted) return;
+            const pageId = `${url}#${index}`;
+            const cachedPage = cached?.pages.find((p) => p.id === pageId);
+            let objectUrl: string;
+            let width: number;
+            let height: number;
 
-          const cachedBlob = await getImage(pageId);
-          if (cachedBlob && cachedPage && cachedPage.sourceUrl === imageUrl) {
-            objectUrl = URL.createObjectURL(cachedBlob);
-            width = cachedPage.width;
-            height = cachedPage.height;
-          } else {
-            const res = await loadProxyImage(imageUrl, url);
-            objectUrl = res.url;
-            width = res.width;
-            height = res.height;
-            await putImage(pageId, res.blob);
-          }
+            const cachedBlob = await getImage(pageId);
+            if (cachedBlob && cachedPage && cachedPage.sourceUrl === imageUrl) {
+              objectUrl = URL.createObjectURL(cachedBlob);
+              width = cachedPage.width;
+              height = cachedPage.height;
+            } else {
+              const res = await loadProxyImage(imageUrl, url, signal);
+              objectUrl = res.url;
+              width = res.width;
+              height = res.height;
+              await putImage(pageId, res.blob);
+            }
 
-          if (runId !== runIdRef.current) {
-            URL.revokeObjectURL(objectUrl);
-            return;
-          }
-          activeObjectUrlsRef.current.push(objectUrl);
-          const isSameSource = cachedPage?.sourceUrl === imageUrl;
-          const page: MangaPage = {
-            id: pageId,
-            index,
-            sourceUrl: imageUrl,
-            imageUrl: objectUrl,
-            width,
-            height,
-            bubbles: isSameSource ? (cachedPage?.bubbles ?? []) : [],
-            status: isSameSource && cachedPage?.status === "done" ? "done" : "pending",
-          };
-          loaded[index] = page;
-          downloaded++;
+            if (runId !== runIdRef.current || signal?.aborted) {
+              URL.revokeObjectURL(objectUrl);
+              return;
+            }
+            activeObjectUrlsRef.current.push(objectUrl);
+            const isSameSource = cachedPage?.sourceUrl === imageUrl;
+            const page: MangaPage = {
+              id: pageId,
+              index,
+              sourceUrl: imageUrl,
+              imageUrl: objectUrl,
+              width,
+              height,
+              bubbles: isSameSource ? (cachedPage?.bubbles ?? []) : [],
+              status: isSameSource && cachedPage?.status === "done" ? "done" : "pending",
+            };
+            loaded[index] = page;
+            downloaded++;
 
-          const compact = loaded.filter((p): p is MangaPage => Boolean(p));
-          const done = compact.filter((p) => p.status === "done").length;
-          const failed = compact.filter((p) => p.status === "error").length;
-          const nextChapter: MangaChapter = {
-            ...initial,
-            pages: compact,
-            fetchedAt: Date.now(),
-          };
-          mangaRef.current = nextChapter;
-          setManga(nextChapter);
-          setMangaProgress({ downloaded, translated: done, failed, total: images.length });
-          setLoading(downloaded < images.length ? `Downloading pages ${downloaded}/${images.length}…` : null);
-        });
+            const compact = loaded.filter((p): p is MangaPage => Boolean(p));
+            const done = compact.filter((p) => p.status === "done").length;
+            const failed = compact.filter((p) => p.status === "error").length;
+            const nextChapter: MangaChapter = {
+              ...initial,
+              pages: compact,
+              fetchedAt: Date.now(),
+            };
+            mangaRef.current = nextChapter;
+            setManga(nextChapter);
+            setMangaProgress({ downloaded, translated: done, failed, total: images.length });
+            setLoading(downloaded < images.length ? `Downloading pages ${downloaded}/${images.length}…` : null);
+          },
+          signal,
+        );
 
-        if (runId !== runIdRef.current) return;
+        if (runId !== runIdRef.current || signal?.aborted) return;
         const ordered = loaded.filter((p): p is MangaPage => Boolean(p));
         const pendingIds = ordered.filter((p) => p.status !== "done").map((p) => p.id);
         await putManga({
@@ -344,7 +354,8 @@ export default function App() {
           );
         }
       } catch (err) {
-        if (runId === runIdRef.current) setError(errorMessage(err));
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (runId === runIdRef.current && !signal?.aborted) setError(errorMessage(err));
       } finally {
         if (runId === runIdRef.current) setLoading(null);
       }
@@ -384,23 +395,28 @@ export default function App() {
 
   const loadUrl = useCallback(
     async (url: string, runId: number, forcedMode?: Mode) => {
+      const controller = new AbortController();
+      abortRef.current = controller;
       setError(null);
       setLoading("Fetching page…");
       try {
-        const html = await fetchHtml(url);
-        if (runId !== runIdRef.current) return;
+        const html = await fetchHtml(url, controller.signal);
+        if (runId !== runIdRef.current || controller.signal.aborted) return;
         const detectedManga = isMangaHtml(html, url);
         const nextMode: Mode =
           forcedMode ?? (detectedManga || isMangaUrl(url, settingsRef.current.mangaUrlKeywords) ? "manga" : mode);
         setMode(nextMode);
         if (nextMode === "manga") {
-          await loadMangaFromHtml(url, html, runId);
+          await loadMangaFromHtml(url, html, runId, controller.signal);
         } else {
           await loadNovelFromHtml(url, html, runId);
         }
       } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         if (runId === runIdRef.current) setError(errorMessage(err));
         if (runId === runIdRef.current) setLoading(null);
+      } finally {
+        if (abortRef.current === controller) abortRef.current = null;
       }
     },
     [loadMangaFromHtml, loadNovelFromHtml, mode],
@@ -699,6 +715,7 @@ export default function App() {
         {error && (
           <div className="mx-auto max-w-5xl px-4">
             <div
+              role="alert"
               className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border px-3.5 py-2.5 text-sm"
               style={{
                 background: "var(--danger-bg)",
@@ -738,7 +755,7 @@ export default function App() {
 
         {loading && !manga && (
           <div className="mx-auto max-w-5xl px-4">
-            <p className="mb-3 text-xs" style={{ color: "var(--text-secondary)" }}>
+            <p aria-live="polite" className="mb-3 text-xs" style={{ color: "var(--text-secondary)" }}>
               {loading}
             </p>
           </div>
