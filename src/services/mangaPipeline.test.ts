@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { fitText, isMangaHtml, isNativeVisionImageType, mangaSeriesKey } from "./mangaPipeline";
+import {
+  diagnoseEmptyMangaPage,
+  fitText,
+  isMangaHtml,
+  isNativeVisionImageType,
+  mangaSeriesKey,
+} from "./mangaPipeline";
 
 function fakeCtx(): CanvasRenderingContext2D {
   const ctx = {
@@ -64,4 +70,25 @@ describe("isMangaHtml & mangaSeriesKey", () => {
     );
   });
 });
+
+describe("diagnoseEmptyMangaPage", () => {
+  test("identifies mangafire.to, Turnstile challenges, and generic SPA shells", () => {
+    expect(
+      diagnoseEmptyMangaPage(
+        '<html><body><div id="root"></div></body></html>',
+        "https://mangafire.to/title/9yowx-this-is-how-revenge-is-done/chapter/0wd97y5",
+      ),
+    ).toContain("Turnstile");
+    expect(
+      diagnoseEmptyMangaPage(
+        '<html><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></html>',
+        "https://example.com/chapter/1",
+      ),
+    ).toContain("challenge");
+    expect(
+      diagnoseEmptyMangaPage('<html><body><div id="app"></div></body></html>', "https://example.com/chapter/1"),
+    ).toContain("client-side JavaScript app");
+  });
+});
+
 

@@ -48,6 +48,53 @@ export function proxyFetchUrl(url: string, referer?: string): string {
   return `/api/proxy?${params.toString()}`;
 }
 
+const SPA_GATED_HOSTS = ["mangafire.to"];
+
+export function isKnownGatedMangaHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return SPA_GATED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+export function formatProxyError(
+  status: number,
+  statusText: string,
+  bodyText: string,
+  targetUrl: string,
+): string {
+  let host = targetUrl;
+  try {
+    host = new URL(targetUrl).hostname;
+  } catch {
+    // keep raw targetUrl
+  }
+
+  let parsedError = "";
+  const trimmed = bodyText.trim();
+  if (trimmed) {
+    try {
+      const body = JSON.parse(trimmed) as { error?: unknown };
+      if (typeof body.error === "string" && body.error.trim()) {
+        parsedError = body.error.trim();
+      }
+    } catch {
+      // Non-JSON upstream error page (e.g. openresty / Cloudflare HTML)
+    }
+  }
+
+  const base = parsedError || statusText.trim() || `HTTP ${status}`;
+  if (isKnownGatedMangaHost(targetUrl) && (status === 403 || status === 404 || status === 503)) {
+    return `${host} returned ${base} to the proxy. This site renders chapters client-side and protects its API with token/anti-bot checks (e.g. Cloudflare Turnstile), so it cannot be fetched automatically. Upload a CBZ/images or use a static/ts_reader source instead.`;
+  }
+  if (status === 403 || status === 404 || status === 429 || status === 503) {
+    return `Failed to fetch ${host} (${base}). The site may block proxy/automated requests or require browser JavaScript — try uploading a CBZ/images or using another source.`;
+  }
+  return `Failed to fetch ${host} (${base}).`;
+}
+
 export async function fetchHtml(url: string): Promise<string> {
   let res: Response;
   try {
@@ -56,14 +103,16 @@ export async function fetchHtml(url: string): Promise<string> {
     throw { status: 0, message: err instanceof Error ? err.message : "Network error" } satisfies LlmError;
   }
   if (!res.ok) {
-    let message = res.statusText;
+    let bodyText = "";
     try {
-      const body = (await res.json()) as { error?: string };
-      if (body.error) message = body.error;
+      bodyText = await res.text();
     } catch {
-      // not JSON
+      bodyText = "";
     }
-    throw { status: res.status, message } satisfies LlmError;
+    throw {
+      status: res.status,
+      message: formatProxyError(res.status, res.statusText, bodyText, url),
+    } satisfies LlmError;
   }
   const contentType = res.headers.get("content-type") ?? "";
   if (!/text\/html|application\/xhtml/i.test(contentType)) {

@@ -18,11 +18,32 @@ import {
   normalizeBubbles,
   type VlmBubble,
 } from "@/prompts/mangaPrompt";
-import { proxyFetchUrl } from "@/services/novelParser";
+import { isKnownGatedMangaHost, proxyFetchUrl } from "@/services/novelParser";
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|avif|gif)(\?|$)/i;
 const NOISE = /logo|icon|banner|avatar|thumb/i;
 const THAI_RE = /[\u0E00-\u0E7F]/;
+const CHALLENGE_RE = /challenges\.cloudflare\.com\/turnstile|\/cdn-cgi\/challenge-platform|cf-turnstile|just a moment/i;
+const SPA_MOUNT_RE = /<div[^>]+id=["'](?:root|app|__next|__nuxt)["'][^>]*>\s*<\/div>/i;
+
+export function diagnoseEmptyMangaPage(html: string, pageUrl: string): string {
+  let host = "this site";
+  try {
+    host = new URL(pageUrl).hostname;
+  } catch {
+    // keep default
+  }
+  if (isKnownGatedMangaHost(pageUrl)) {
+    return `${host} renders chapters dynamically in JavaScript and protects its API with token/anti-bot checks (e.g. Cloudflare Turnstile), so Open Local Reader cannot extract images from it automatically. Upload a CBZ/images instead, or use a static/ts_reader source.`;
+  }
+  if (CHALLENGE_RE.test(html)) {
+    return `${host} returned a bot-verification or JavaScript challenge page, so images could not be extracted automatically. Upload a CBZ/images or try another source.`;
+  }
+  if (SPA_MOUNT_RE.test(html)) {
+    return `${host} appears to be a client-side JavaScript app (no static image URLs or ts_reader data in the HTML). Upload a CBZ/images or use a static/ts_reader source instead.`;
+  }
+  return "No images found on this page; upload a CBZ/images instead.";
+}
 
 interface TsReaderPayload {
   defaultSource?: unknown;

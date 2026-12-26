@@ -22,6 +22,7 @@ import {
 import { fetchHtml, parseChapter } from "@/services/novelParser";
 import {
   detectBubbles,
+  diagnoseEmptyMangaPage,
   extractImages,
   extractMangaNav,
   isMangaHtml,
@@ -229,7 +230,7 @@ export default function App() {
       try {
         const images = extractImages(html, url);
         if (images.length === 0) {
-          throw new Error("No images found on this page; upload a CBZ instead.");
+          throw new Error(diagnoseEmptyMangaPage(html, url));
         }
         const doc = new DOMParser().parseFromString(html, "text/html");
         const title = doc.querySelector("h1")?.textContent?.trim() || doc.title || url;

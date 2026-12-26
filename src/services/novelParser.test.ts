@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { parseChapter } from "./novelParser";
+import { formatProxyError, isKnownGatedMangaHost, parseChapter } from "./novelParser";
+import { errorMessage } from "@/utils/errorMessage";
 
 const win = new Window({ url: "https://example.com/book/chapter-1" });
 Object.defineProperty(globalThis, "DOMParser", {
@@ -54,3 +55,27 @@ describe("parseChapter", () => {
     );
   });
 });
+
+describe("formatProxyError & errorMessage", () => {
+  test("explains mangafire.to 404/403 openresty HTML response clearly", () => {
+    const url = "https://mangafire.to/title/9yowx-this-is-how-revenge-is-done/chapter/0wd97y5";
+    expect(isKnownGatedMangaHost(url)).toBe(true);
+    const msg = formatProxyError(404, "", "<html><head><title>404 Not Found</title></head></html>", url);
+    expect(msg).toContain("mangafire.to");
+    expect(msg).toContain("HTTP 404");
+    expect(msg).toContain("Turnstile");
+    expect(msg).toContain("CBZ");
+  });
+
+  test("falls back to HTTP status for non-JSON responses on generic hosts", () => {
+    const msg = formatProxyError(403, "", "Forbidden", "https://example.com/chapter-1");
+    expect(msg).toContain("example.com");
+    expect(msg).toContain("HTTP 403");
+  });
+
+  test("errorMessage never returns a blank string", () => {
+    expect(errorMessage({ status: 404, message: "" })).toBe("HTTP 404");
+    expect(errorMessage({ status: 0, message: "   " })).toBe("Unexpected error");
+  });
+});
+
