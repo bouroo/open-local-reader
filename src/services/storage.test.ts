@@ -44,6 +44,11 @@ describe("storage localStorage round-trips", () => {
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
   });
 
+  test("old saved settings without mangaUrlKeywords get default keywords", () => {
+    localStorage.setItem("olt.settings", JSON.stringify({ theme: "light" }));
+    expect(loadSettings().mangaUrlKeywords).toEqual(["manga", "toon"]);
+  });
+
   test("glossary round-trips per series", () => {
     saveGlossary({
       seriesKey: "example.com/book",

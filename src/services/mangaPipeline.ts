@@ -36,6 +36,48 @@ function extractTsReaderImages(html: string): string[] {
   return urls;
 }
 
+const NAV_NEXT = /^(next|next chapter|下一章|次の話|次へ|→|»|>>?)$/;
+const NAV_PREV = /^(prev|previous|previous chapter|上一章|前の話|前へ|<<|←)$/;
+
+export function extractMangaNav(html: string, pageUrl: string): { prevUrl?: string; nextUrl?: string } {
+  const match = html.match(/ts_reader\.run\(\s*(\{[\s\S]*?\})\s*\)/);
+  if (match) {
+    try {
+      const payload = JSON.parse(match[1]) as { prevUrl?: unknown; nextUrl?: unknown };
+      const resolve = (value: unknown): string | undefined => {
+        if (typeof value !== "string" || !value) return undefined;
+        try {
+          return new URL(value, pageUrl).toString();
+        } catch {
+          return undefined;
+        }
+      };
+      const prevUrl = resolve(payload.prevUrl);
+      const nextUrl = resolve(payload.nextUrl);
+      if (prevUrl || nextUrl) return { prevUrl, nextUrl };
+    } catch {
+      // fall through to anchor scan
+    }
+  }
+
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  let prevUrl: string | undefined;
+  let nextUrl: string | undefined;
+  for (const a of Array.from(doc.querySelectorAll("a[href]"))) {
+    const label = (a.textContent ?? "").trim().toLowerCase();
+    const href = a.getAttribute("href");
+    if (!href) continue;
+    try {
+      const absolute = new URL(href, pageUrl).toString();
+      if (!nextUrl && NAV_NEXT.test(label)) nextUrl = absolute;
+      if (!prevUrl && NAV_PREV.test(label)) prevUrl = absolute;
+    } catch {
+      // ignore malformed href
+    }
+  }
+  return { prevUrl, nextUrl };
+}
+
 export function extractImages(html: string, pageUrl: string): string[] {
   const tsReaderUrls = extractTsReaderImages(html);
   if (tsReaderUrls.length > 0) return tsReaderUrls;

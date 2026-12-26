@@ -55,7 +55,11 @@ export default function NovelReader({ chapter, onChange, onNavigate, onOpenGloss
           type="button"
           className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
           disabled={!chapter.prevUrl}
-          onClick={() => chapter.prevUrl && onNavigate(chapter.prevUrl)}
+          onClick={() => {
+            if (!chapter.prevUrl) return;
+            window.scrollTo({ top: 0 });
+            onNavigate(chapter.prevUrl);
+          }}
         >
           Previous
         </button>
@@ -63,9 +67,20 @@ export default function NovelReader({ chapter, onChange, onNavigate, onOpenGloss
           type="button"
           className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
           disabled={!chapter.nextUrl}
-          onClick={() => chapter.nextUrl && onNavigate(chapter.nextUrl)}
+          onClick={() => {
+            if (!chapter.nextUrl) return;
+            window.scrollTo({ top: 0 });
+            onNavigate(chapter.nextUrl);
+          }}
         >
           Next
+        </button>
+        <button
+          type="button"
+          className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          onClick={() => window.scrollTo({ top: 0 })}
+        >
+          Top
         </button>
       </header>
 

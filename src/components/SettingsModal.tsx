@@ -287,6 +287,26 @@ export default function SettingsModal({ onClose }: Props) {
                 onChange={(e) => setDraft({ ...draft, fontSize: Number(e.target.value) })}
               />
             </label>
+            <label className="col-span-full block">
+              <span className="text-xs opacity-70">Manga URL keywords (comma separated)</span>
+              <input
+                className="mt-1 w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm"
+                placeholder="manga, toon"
+                value={draft.mangaUrlKeywords.join(", ")}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    mangaUrlKeywords: e.target.value
+                      .split(",")
+                      .map((k) => k.trim())
+                      .filter(Boolean),
+                  })
+                }
+              />
+              <span className="mt-1 block text-xs opacity-70">
+                URLs containing one of these words (or an image / archive extension) switch to Manga mode.
+              </span>
+            </label>
             <label className="block">
               <span className="text-xs opacity-70">Novel view</span>
               <select

@@ -4,14 +4,29 @@ import { onRequestGet, onRequestOptions, onRequestPost } from "./llm";
 const base = "https://example.test/api/llm";
 
 describe("llm relay", () => {
-  test("OPTIONS returns 204 with CORS", async () => {
+  test("OPTIONS returns 204 without wildcard CORS", async () => {
     const res = await onRequestOptions({} as unknown as Parameters<typeof onRequestOptions>[0]);
     expect(res.status).toBe(204);
-    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    expect(res.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  test("rejects cross-site browser requests", async () => {
+    for (const site of ["cross-site", "same-site", "none"]) {
+      const request = new Request(base, {
+        method: "GET",
+        headers: { "sec-fetch-site": site, "x-llm-target": "https://ollama.com/v1/models" },
+      });
+      const res = await onRequestGet({ request } as unknown as Parameters<typeof onRequestGet>[0]);
+      expect(res.status).toBe(403);
+    }
   });
 
   test("missing target header is 400", async () => {
-    const request = new Request(base, { method: "POST", body: "{}" });
+    const request = new Request(base, {
+      method: "POST",
+      headers: { "sec-fetch-site": "same-origin" },
+      body: "{}",
+    });
     const res = await onRequestPost({ request } as unknown as Parameters<typeof onRequestPost>[0]);
     expect(res.status).toBe(400);
   });

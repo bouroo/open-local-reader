@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Chapter, MangaChapter, MangaPage, Settings } from "@/types";
-import { loadSettings, saveSettings, pushRecentUrl, getChapter, putManga, putImage } from "@/services/storage";
+import { loadSettings, saveSettings, pushRecentUrl, getChapter, getManga, putManga, putImage } from "@/services/storage";
 import { fetchHtml, parseChapter } from "@/services/novelParser";
 import {
   extractImages,
+  extractMangaNav,
   unzipCbz,
   loadPageObjectUrl,
   loadProxyImage,
@@ -13,6 +14,7 @@ import { loadGlossary } from "@/services/storage";
 import { SettingsContext, type SettingsContextValue } from "@/settingsContext";
 import { errorMessage } from "@/utils/errorMessage";
 import { mapLimit } from "@/utils/mapLimit";
+import { isMangaUrl } from "@/utils/modeDetection";
 import UrlInputBar from "@/components/UrlInputBar";
 import SettingsModal from "@/components/SettingsModal";
 import NovelReader from "@/components/NovelReader";
@@ -20,12 +22,6 @@ import MangaCanvas from "@/components/MangaCanvas";
 import GlossaryDrawer from "@/components/GlossaryDrawer";
 
 type Mode = "novel" | "manga";
-
-const MANGA_URL = /mangadex\.org\/chapter|\/chapter\/|\/manga\/|webtoon|mangakimi|mangareader|\.(jpg|jpeg|png|webp|cbz)(\?|$)/i;
-
-function detectMode(url: string): Mode {
-  return MANGA_URL.test(url) ? "manga" : "novel";
-}
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
@@ -85,9 +81,16 @@ export default function App() {
   }, []);
 
   const loadMangaPages = useCallback(
-    async (pages: MangaPage[], base: { url: string; title: string }, runId: number) => {
+    async (
+      pages: MangaPage[],
+      base: { url: string; title: string; prevUrl?: string; nextUrl?: string },
+      runId: number,
+    ) => {
       const profile = settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0];
       const built: MangaPage[] = [];
+      const existing = await getManga(base.url);
+      const prevUrl = base.prevUrl ?? existing?.prevUrl;
+      const nextUrl = base.nextUrl ?? existing?.nextUrl;
       for (const page of pages) {
         if (runId !== runIdRef.current) return;
         let bubbles = page.bubbles;
@@ -109,10 +112,26 @@ export default function App() {
         }
         const updated: MangaPage = { ...page, bubbles };
         built.push(updated);
-        setManga({ id: base.url, url: base.url, title: base.title, pages: [...built], fetchedAt: Date.now() });
+        setManga({
+          id: base.url,
+          url: base.url,
+          title: base.title,
+          pages: [...built],
+          prevUrl,
+          nextUrl,
+          fetchedAt: Date.now(),
+        });
       }
       if (runId !== runIdRef.current) return;
-      await putManga({ id: base.url, url: base.url, title: base.title, pages: built, fetchedAt: Date.now() });
+      await putManga({
+        id: base.url,
+        url: base.url,
+        title: base.title,
+        pages: built,
+        prevUrl,
+        nextUrl,
+        fetchedAt: Date.now(),
+      });
     },
     [settings],
   );
@@ -129,6 +148,7 @@ export default function App() {
         }
         const doc = new DOMParser().parseFromString(html, "text/html");
         const title = doc.querySelector("h1")?.textContent?.trim() || doc.title || url;
+        const nav = extractMangaNav(html, url);
         pushRecentUrl(url);
         const loaded = await mapLimit(images, 3, async (imageUrl, index) => {
           const res = await loadProxyImage(imageUrl, url);
@@ -145,8 +165,16 @@ export default function App() {
           return effect;
         });
         if (runId !== runIdRef.current) return;
-        setManga({ id: url, url, title, pages: loaded, fetchedAt: Date.now() });
-        await loadMangaPages(loaded, { url, title }, runId);
+        setManga({
+          id: url,
+          url,
+          title,
+          pages: loaded,
+          prevUrl: nav.prevUrl,
+          nextUrl: nav.nextUrl,
+          fetchedAt: Date.now(),
+        });
+        await loadMangaPages(loaded, { url, title, prevUrl: nav.prevUrl, nextUrl: nav.nextUrl }, runId);
       } catch (err) {
         if (runId === runIdRef.current) setError(errorMessage(err));
       } finally {
@@ -195,21 +223,20 @@ export default function App() {
   );
 
   const handleUrl = useCallback(
-    (url: string) => {
+    (url: string, forcedMode?: Mode) => {
       const runId = ++runIdRef.current;
-      const nextMode = detectMode(url);
+      const nextMode =
+        forcedMode ?? (isMangaUrl(url, settings.mangaUrlKeywords) ? "manga" : mode);
       setMode(nextMode);
+      setChapter(null);
+      setManga(null);
       if (nextMode === "manga") {
-        setChapter(null);
-        setManga(null);
         void loadMangaUrl(url, runId);
       } else {
-        setManga(null);
-        setChapter(null);
         void loadNovel(url, runId);
       }
     },
-    [loadMangaUrl, loadNovel],
+    [loadMangaUrl, loadNovel, mode, settings.mangaUrlKeywords],
   );
 
   const handleFiles = useCallback(
@@ -253,7 +280,10 @@ export default function App() {
                   className={`px-3 py-1 capitalize ${
                     mode === m ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900" : ""
                   }`}
-                  onClick={() => setMode(m)}
+                  onClick={() => {
+                    setMode(m);
+                    window.scrollTo({ top: 0 });
+                  }}
                 >
                   {m}
                 </button>
@@ -308,7 +338,7 @@ export default function App() {
             <NovelReader
               chapter={chapter}
               onChange={setChapter}
-              onNavigate={handleUrl}
+              onNavigate={(url) => handleUrl(url, "novel")}
               onOpenGlossary={() => setGlossaryFor(chapter.seriesKey)}
             />
           )}
@@ -319,7 +349,33 @@ export default function App() {
           )}
           {mode === "manga" && manga && (
             <div className="mx-auto max-w-4xl px-4 py-4">
-              <h2 className="mb-3 text-lg font-semibold">{manga.title}</h2>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <h2 className="mr-auto text-lg font-semibold">{manga.title}</h2>
+                <button
+                  type="button"
+                  className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
+                  disabled={!manga.prevUrl}
+                  onClick={() => {
+                    if (!manga.prevUrl) return;
+                    window.scrollTo({ top: 0 });
+                    handleUrl(manga.prevUrl, "manga");
+                  }}
+                >
+                  Previous chapter
+                </button>
+                <button
+                  type="button"
+                  className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
+                  disabled={!manga.nextUrl}
+                  onClick={() => {
+                    if (!manga.nextUrl) return;
+                    window.scrollTo({ top: 0 });
+                    handleUrl(manga.nextUrl, "manga");
+                  }}
+                >
+                  Next chapter
+                </button>
+              </div>
               {manga.pages.map((page) => (
                 <MangaCanvas key={page.id} page={page} onBubbleChange={handleBubbleChange} />
               ))}

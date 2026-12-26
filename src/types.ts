@@ -19,6 +19,7 @@ export interface Settings {
   fontSize: number;
   fontFamily: string;
   viewMode: "translated" | "bilingual" | "side-by-side";
+  mangaUrlKeywords: string[];
 }
 
 export interface GlossaryEntry {
@@ -75,6 +76,8 @@ export interface MangaChapter {
   url: string;
   title: string;
   pages: MangaPage[];
+  prevUrl?: string;
+  nextUrl?: string;
   fetchedAt: number;
 }
 

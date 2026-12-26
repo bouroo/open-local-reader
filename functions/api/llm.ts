@@ -3,22 +3,27 @@ import { validateUrl } from "./proxy";
 const MAX_REQUEST_BYTES = 25 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const ALLOWED_HEADERS = ["authorization", "content-type", "accept"];
-const CORS: Record<string, string> = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "authorization, content-type, accept, x-llm-target",
-};
+
+// Same-origin only: clients run on the same deployment origin and browsers
+// attach `sec-fetch-site`. Requests from other sites are rejected so this
+// endpoint cannot be used as a public egress relay.
+function isCrossSite(request: Request): boolean {
+  const site = request.headers.get("sec-fetch-site");
+  return site !== null && site !== "same-origin";
+}
 
 function jsonError(status: number, message: string): Response {
   return new Response(JSON.stringify({ error: { message } }), {
     status,
-    headers: { ...CORS, "content-type": "application/json" },
+    headers: { "content-type": "application/json" },
   });
 }
 
-export const onRequestOptions: PagesFunction = () => new Response(null, { status: 204, headers: CORS });
+export const onRequestOptions: PagesFunction = () => new Response(null, { status: 204 });
 
 async function handle(request: Request): Promise<Response> {
+  if (isCrossSite(request)) return jsonError(403, "Cross-site requests are not allowed");
+
   const target = request.headers.get("x-llm-target");
   if (!target) return jsonError(400, "Missing x-llm-target header");
   const first = validateUrl(target);
@@ -65,10 +70,7 @@ async function handle(request: Request): Promise<Response> {
 
   return new Response(upstream.body, {
     status: upstream.status,
-    headers: {
-      ...CORS,
-      "content-type": upstream.headers.get("content-type") ?? "application/json",
-    },
+    headers: { "content-type": upstream.headers.get("content-type") ?? "application/json" },
   });
 }
 

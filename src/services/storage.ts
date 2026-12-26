@@ -15,14 +15,19 @@ export const DEFAULT_SETTINGS: Settings = {
   fontSize: 18,
   fontFamily: "serif",
   viewMode: "bilingual",
+  mangaUrlKeywords: ["manga", "toon"],
 };
 
 export function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
+    if (!raw) return { ...DEFAULT_SETTINGS, mangaUrlKeywords: [...DEFAULT_SETTINGS.mangaUrlKeywords] };
     const parsed = JSON.parse(raw) as Partial<Settings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    if (!Array.isArray(merged.mangaUrlKeywords)) {
+      merged.mangaUrlKeywords = [...DEFAULT_SETTINGS.mangaUrlKeywords];
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
