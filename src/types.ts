@@ -92,6 +92,7 @@ export interface Bubble {
 export interface MangaPage {
   id: string;
   index: number;
+  sourceUrl?: string;
   imageBlob?: Blob;
   imageUrl: string;
   width: number;

@@ -264,6 +264,40 @@ function extractImhentaiImages(html: string, pageUrl: string): string[] {
   return [];
 }
 
+const ARTICLE_PATH_RE = /\/articles\/(\d+)/i;
+
+// Handles Next.js/SSR gallery sites (e.g. hentai-one.com) whose article page
+// serves numbered pages under `/{articleId}/thumbnails/{num}.{ext}` (which the
+// generic `NOISE` regex containing `thumb` would otherwise strip completely).
+function extractArticleGalleryImages(html: string, pageUrl: string): string[] {
+  const articleMatch = pageUrl.match(ARTICLE_PATH_RE);
+  if (!articleMatch) return [];
+  const articleId = articleMatch[1];
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const numbered = new Map<number, string>();
+  const pageFileRe = new RegExp(`/${articleId}/thumbnails/(\\d+)\\.(jpe?g|png|webp|avif|gif)(?:\\?|$)`, "i");
+  for (const img of Array.from(doc.querySelectorAll("img"))) {
+    const raw =
+      img.getAttribute("data-src") ||
+      img.getAttribute("data-lazy-src") ||
+      img.getAttribute("src") ||
+      "";
+    if (!raw) continue;
+    const m = raw.match(pageFileRe);
+    if (!m) continue;
+    const num = Number(m[1]);
+    if (!Number.isInteger(num) || num <= 0 || numbered.has(num)) continue;
+    try {
+      numbered.set(num, new URL(raw, pageUrl).toString());
+    } catch {
+      // ignore malformed URL
+    }
+  }
+  return Array.from(numbered.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, u]) => u);
+}
+
 export function isMangaHtml(html: string, pageUrl: string): boolean {
   const payload = parseTsReaderPayload(html);
   if (payload) {
@@ -271,6 +305,9 @@ export function isMangaHtml(html: string, pageUrl: string): boolean {
     if (extractTsReaderImages(html, pageUrl).length > 0) return true;
   }
   if (extractImhentaiImages(html, pageUrl).length > 0) {
+    return true;
+  }
+  if (extractArticleGalleryImages(html, pageUrl).length >= 2) {
     return true;
   }
   if (GALLERY_PATH_RE.test(pageUrl) && extractImages(html, pageUrl).length >= 2) {
@@ -283,7 +320,7 @@ export function mangaSeriesKey(url: string): string {
   try {
     const parsed = new URL(url);
     const trimmed = parsed.pathname.replace(/\/+$/, "");
-    if (GALLERY_PATH_RE.test(trimmed)) {
+    if (GALLERY_PATH_RE.test(trimmed) || ARTICLE_PATH_RE.test(trimmed)) {
       return parsed.hostname + trimmed;
     }
     const cleaned = trimmed
@@ -337,6 +374,8 @@ export function extractImages(html: string, pageUrl: string): string[] {
   if (tsReaderUrls.length > 0) return tsReaderUrls;
   const imhentaiUrls = extractImhentaiImages(html, pageUrl);
   if (imhentaiUrls.length > 0) return imhentaiUrls;
+  const articleGalleryUrls = extractArticleGalleryImages(html, pageUrl);
+  if (articleGalleryUrls.length > 0) return articleGalleryUrls;
   const doc = new DOMParser().parseFromString(html, "text/html");
   const urls: string[] = [];
   for (const img of Array.from(doc.querySelectorAll("img"))) {

@@ -121,4 +121,19 @@ describe("extractImages", () => {
       "https://example.com/uploads/001.jpg",
     ]);
   });
+
+  test("extracts numbered hentai-one article pages while skipping cover and other articles", () => {
+    const html = `<html><body>
+      <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/cover.webp">
+      <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/10.webp">
+      <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/1.webp">
+      <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/2.webp">
+      <img src="https://cdn.imagedeliveries.com/9999999/thumbnails/1.webp">
+    </body></html>`;
+    expect(extractImages(html, "https://en.hentai-one.com/articles/4431428")).toEqual([
+      "https://cdn.imagedeliveries.com/4431428/thumbnails/1.webp",
+      "https://cdn.imagedeliveries.com/4431428/thumbnails/2.webp",
+      "https://cdn.imagedeliveries.com/4431428/thumbnails/10.webp",
+    ]);
+  });
 });

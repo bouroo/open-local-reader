@@ -283,7 +283,7 @@ export default function App() {
           let height: number;
 
           const cachedBlob = await getImage(pageId);
-          if (cachedBlob && cachedPage) {
+          if (cachedBlob && cachedPage && cachedPage.sourceUrl === imageUrl) {
             objectUrl = URL.createObjectURL(cachedBlob);
             width = cachedPage.width;
             height = cachedPage.height;
@@ -300,14 +300,16 @@ export default function App() {
             return;
           }
           activeObjectUrlsRef.current.push(objectUrl);
+          const isSameSource = cachedPage?.sourceUrl === imageUrl;
           const page: MangaPage = {
             id: pageId,
             index,
+            sourceUrl: imageUrl,
             imageUrl: objectUrl,
             width,
             height,
-            bubbles: cachedPage?.bubbles ?? [],
-            status: cachedPage?.status === "done" ? "done" : "pending",
+            bubbles: isSameSource ? (cachedPage?.bubbles ?? []) : [],
+            status: isSameSource && cachedPage?.status === "done" ? "done" : "pending",
           };
           loaded[index] = page;
           downloaded++;
