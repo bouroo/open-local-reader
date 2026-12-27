@@ -8,6 +8,7 @@ import { tsReaderPlugin } from "./builtin/tsReader";
 import { imhentaiPlugin } from "./builtin/imhentai";
 import { articleGalleryPlugin } from "./builtin/articleGallery";
 import { comixPlugin } from "./builtin/comix";
+import { ezmangaPlugin } from "./builtin/ezmanga";
 import { gatedHostPlugin } from "./builtin/gated";
 import { GALLERY_PATH_RE } from "./shared";
 
@@ -20,6 +21,7 @@ export const siteRegistry = new SiteRegistry()
   .register(tsReaderPlugin)
   .register(imhentaiPlugin)
   .register(articleGalleryPlugin)
+  .register(ezmangaPlugin)
   .register(genericPlugin)
   .register(gatedHostPlugin);
 

@@ -345,3 +345,92 @@ describe("diagnoseUnreadablePage", () => {
     ).toContain("client-side JavaScript app");
   });
 });
+
+describe("ezmanga.org plugin", () => {
+  const pageUrl = "https://ezmanga.org/series/the-troublemaker-daughter-of-the-grand-duke-wants-to-live-alone/chapter-1";
+  const pageHtml = `<html><body>
+    <img class="r-page-img" src="https://media.ezmanga.org/file/x/upload/series/s/f6/V0/00.webp" alt="Page 1">
+    <img class="r-page-img" src="https://media.ezmanga.org/file/x/upload/series/s/cC/qV/01.webp" alt="Page 2">
+    <img class="rsi-cover-img" src="https://media.ezmanga.org/file/x/upload/2026/12/23/cover.webp">
+    <img class="ss-img" src="https://media.ezmanga.org/file/13VSBnk1m/preview.webp">
+  </body></html>`;
+
+  function stubApi(payload: unknown, status = 200): () => void {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(payload), {
+        status,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    return () => {
+      globalThis.fetch = original;
+    };
+  }
+
+  test("uses the chapter API and never includes sidebar preview covers", async () => {
+    const restore = stubApi({
+      slug: "chapter-1",
+      requiresPurchase: false,
+      images: [
+        { url: "https://media.ezmanga.org/file/x/upload/series/s/f6/V0/00.webp", order: 0 },
+        { url: "https://media.ezmanga.org/file/x/upload/series/s/cC/qV/01.webp", order: 1 },
+      ],
+      navigation: { prev: null, next: { slug: "chapter-2" } },
+      series: { slug: "the-troublemaker-daughter-of-the-grand-duke-wants-to-live-alone" },
+    });
+    try {
+      const chapter = await resolveSiteChapter({ html: pageHtml, url: pageUrl });
+      expect(chapter.images).toEqual([
+        "https://media.ezmanga.org/file/x/upload/series/s/f6/V0/00.webp",
+        "https://media.ezmanga.org/file/x/upload/series/s/cC/qV/01.webp",
+      ]);
+      expect(chapter.nextUrl).toBe(
+        "https://ezmanga.org/series/the-troublemaker-daughter-of-the-grand-duke-wants-to-live-alone/chapter-2",
+      );
+      expect(chapter.seriesKey).toBe(
+        "ezmanga.org/series/the-troublemaker-daughter-of-the-grand-duke-wants-to-live-alone",
+      );
+      expect(chapter.tail).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  test("refuses locked chapters instead of showing preview images", async () => {
+    const restore = stubApi({ requiresPurchase: true, images: [] });
+    try {
+      const chapter = await resolveSiteChapter({
+        html: `${pageHtml}<p>Premium Chapter</p>`,
+        url: pageUrl,
+      });
+      expect(chapter.images).toEqual([]);
+      expect(
+        diagnoseUnreadablePage({ html: `${pageHtml}<p>Premium Chapter</p>`, url: pageUrl }),
+      ).toContain("locked");
+    } finally {
+      restore();
+    }
+  });
+
+  test("falls back to reader page images when the API is unavailable", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    try {
+      const chapter = await resolveSiteChapter({ html: pageHtml, url: pageUrl });
+      expect(chapter.images).toEqual([
+        "https://media.ezmanga.org/file/x/upload/series/s/f6/V0/00.webp",
+        "https://media.ezmanga.org/file/x/upload/series/s/cC/qV/01.webp",
+      ]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  test("only claims ezmanga chapter URLs", () => {
+    expect(isMangaSite({ html: "", url: pageUrl })).toBe(true);
+    expect(isMangaSite({ html: "", url: "https://ezmanga.org/series/only-series" })).toBe(false);
+    expect(isMangaSite({ html: "", url: "https://example.com/series/a/chapter-1" })).toBe(false);
+  });
+});
