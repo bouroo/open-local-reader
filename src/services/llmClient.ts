@@ -13,12 +13,26 @@ export type ContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } };
 
+type ApiMode = NonNullable<Profile["apiMode"]>;
+
 const RELAY_PATH = "/api/llm";
 const MODELS_TIMEOUT_MS = appConfig.modelsTimeoutMs;
 const CHAT_TIMEOUT_MS = appConfig.chatTimeoutMs;
-const RESPONSE_FORMAT_RE = /response_format|json_object|json schema|structured.?output|not supported.*format/i;
+const RESPONSE_FORMAT_RE =
+  /response_format|json_object|json schema|structured.?output|text\.format|not supported.*format/i;
 const VISION_UNSUPPORTED_RE =
-  /(no vision|text[- ]only|image_url|multimodal|modalit(?:y|ies)|content.*must be a string|invalid content type|(?:does not support|not support|unsupported|cannot process).*(?:image|vision)|(?:image|vision).*(?:not supported|unsupported|not allowed|disabled|required))/i;
+  /(no vision|text[- ]only|image_url|input_image|multimodal|modalit(?:y|ies)|content.*must be a string|invalid content type|(?:does not support|not support|unsupported|cannot process).*(?:image|vision)|(?:image|vision).*(?:not supported|unsupported|not allowed|disabled|required))/i;
+
+function apiModeOf(p: Profile): ApiMode {
+  return p.apiMode === "responses" ? "responses" : "chat";
+}
+
+function isTemperatureUnsupported(message: string): boolean {
+  return (
+    /temperature/i.test(message) &&
+    /(unsupported|not supported|does not support|not allowed|unrecognized|unknown)/i.test(message)
+  );
+}
 
 function networkError(endpoint: string): LlmError {
   return {
@@ -163,6 +177,101 @@ function contentToText(content: unknown): string {
 
 function stripReasoning(raw: string): string {
   return raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
+interface ResponsesInputPart {
+  type: "input_text" | "input_image";
+  text?: string;
+  image_url?: string;
+}
+
+interface ResponsesInputItem {
+  role: "user" | "assistant";
+  content: string | ResponsesInputPart[];
+}
+
+function toResponsesBody(
+  model: string,
+  messages: ChatMessage[],
+  options: { temperature?: number; jsonMode?: boolean } = {},
+): Record<string, unknown> {
+  const instructions: string[] = [];
+  const input: ResponsesInputItem[] = [];
+  for (const message of messages) {
+    if (message.role === "system") {
+      const text = contentToText(message.content).trim();
+      if (text) instructions.push(text);
+      continue;
+    }
+    const content: string | ResponsesInputPart[] =
+      typeof message.content === "string"
+        ? message.content
+        : message.content.map((part) =>
+            part.type === "text"
+              ? { type: "input_text", text: part.text }
+              : { type: "input_image", image_url: part.image_url.url },
+          );
+    input.push({ role: message.role, content });
+  }
+  return {
+    model,
+    input,
+    ...(instructions.length > 0 ? { instructions: instructions.join("\n\n") } : {}),
+    ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+    store: false,
+    ...(options.jsonMode ? { text: { format: { type: "json_object" } } } : {}),
+  };
+}
+
+interface ResponsesContentPart {
+  type?: string;
+  text?: string;
+  refusal?: string;
+}
+
+interface ResponsesOutputItem {
+  type?: string;
+  content?: unknown;
+}
+
+interface ResponsesBody {
+  output?: unknown;
+  output_text?: unknown;
+}
+
+function extractResponsesOutput(body: ResponsesBody): { text: string; refusal?: string } {
+  let text = "";
+  let refusal: string | undefined;
+  if (Array.isArray(body.output)) {
+    for (const item of body.output as ResponsesOutputItem[]) {
+      if (!item || item.type !== "message" || !Array.isArray(item.content)) continue;
+      for (const part of item.content as ResponsesContentPart[]) {
+        if (!part || typeof part !== "object") continue;
+        if (part.type === "output_text" && typeof part.text === "string") {
+          text += part.text;
+        } else if (part.type === "refusal" && typeof part.refusal === "string") {
+          refusal = refusal ? `${refusal}\n${part.refusal}` : part.refusal;
+        }
+      }
+    }
+  }
+  if (!text && typeof body.output_text === "string") text = body.output_text;
+  return { text, refusal };
+}
+
+function parseJsonResponse<T>(raw: string, refusal?: string): T {
+  if (!raw.trim()) {
+    throw { status: 0, message: refusal ?? "Model returned an empty response" } satisfies LlmError;
+  }
+  const extracted = extractJsonPayload(raw);
+  try {
+    return JSON.parse(extracted) as T;
+  } catch {
+    throw {
+      status: 0,
+      message: `Model returned invalid JSON (${extracted.slice(0, 100)}${extracted.length > 100 ? "…" : ""})`,
+    } satisfies LlmError;
+  }
 }
 
 export function extractJsonPayload(raw: string): string {
@@ -313,6 +422,29 @@ export async function chatText(
     } satisfies LlmError;
   }
   const endpoint = p.baseUrl.replace(/\/+$/, "");
+  if (apiModeOf(p) === "responses") {
+    const call = (temperature?: number) =>
+      requestWithRetry(endpoint, "/responses", {
+        method: "POST",
+        headers: buildHeaders(p.apiKey, true),
+        body: JSON.stringify(toResponsesBody(model, messages, { temperature })),
+        signal: opts.signal,
+      });
+    const startTemperature = opts.temperature ?? 0.3;
+    let res = await call(startTemperature);
+    if (res.status === 400 || res.status === 422) {
+      const err = await errorFromResponse(res, "text");
+      if (!isTemperatureUnsupported(err.message)) throw err;
+      res = await call(undefined);
+    }
+    if (!res.ok) throw await errorFromResponse(res, "text");
+    const body = (await res.json()) as ResponsesBody;
+    const { text, refusal } = extractResponsesOutput(body);
+    if (!text.trim() && refusal) {
+      throw { status: 0, message: refusal } satisfies LlmError;
+    }
+    return text;
+  }
   const res = await requestWithRetry(endpoint, "/chat/completions", {
     method: "POST",
     headers: buildHeaders(p.apiKey, true),
@@ -346,6 +478,45 @@ export async function chatJson<T>(
   const cached = p.cachedModels?.find((m) => m.id === model);
   const startWithJsonMode = cached?.supportsJson !== false;
 
+  if (apiModeOf(p) === "responses") {
+    let useJsonFormat = startWithJsonMode;
+    let temperature: number | undefined = 0;
+    let body: ResponsesBody | null = null;
+    for (let attempt = 0; attempt < 3 && !body; attempt++) {
+      const res = await requestWithRetry(endpoint, "/responses", {
+        method: "POST",
+        headers: buildHeaders(p.apiKey, true),
+        body: JSON.stringify(toResponsesBody(model, messages, { temperature, jsonMode: useJsonFormat })),
+        signal: opts.signal,
+      });
+      if (res.ok) {
+        body = (await res.json()) as ResponsesBody;
+        break;
+      }
+      const err = await errorFromResponse(res, "vision");
+      const retryableStatus = res.status === 400 || res.status === 422;
+      if (
+        retryableStatus &&
+        useJsonFormat &&
+        err.code !== "vision_unsupported" &&
+        RESPONSE_FORMAT_RE.test(err.message)
+      ) {
+        useJsonFormat = false;
+        continue;
+      }
+      if (retryableStatus && temperature !== undefined && isTemperatureUnsupported(err.message)) {
+        temperature = undefined;
+        continue;
+      }
+      throw err;
+    }
+    if (!body) {
+      throw { status: 0, message: "Model returned an empty response" } satisfies LlmError;
+    }
+    const { text: raw, refusal } = extractResponsesOutput(body);
+    return parseJsonResponse<T>(raw, refusal);
+  }
+
   const call = (jsonMode: boolean): Promise<Response> =>
     requestWithRetry(endpoint, "/chat/completions", {
       method: "POST",
@@ -372,16 +543,5 @@ export async function chatJson<T>(
 
   const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
   const raw = contentToText(body.choices?.[0]?.message?.content);
-  if (!raw.trim()) {
-    throw { status: 0, message: "Model returned an empty response" } satisfies LlmError;
-  }
-  const extracted = extractJsonPayload(raw);
-  try {
-    return JSON.parse(extracted) as T;
-  } catch {
-    throw {
-      status: 0,
-      message: `Model returned invalid JSON (${extracted.slice(0, 100)}${extracted.length > 100 ? "…" : ""})`,
-    } satisfies LlmError;
-  }
+  return parseJsonResponse<T>(raw);
 }

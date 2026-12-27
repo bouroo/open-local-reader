@@ -11,6 +11,7 @@ import type {
 import { useSettings } from "@/settingsContext";
 import { appConfig } from "@/config";
 import { fetchModels } from "@/services/llmClient";
+import { buildCommitSha } from "@/utils/buildInfo";
 import { errorMessage } from "@/utils/errorMessage";
 import {
   describeModelCapability,
@@ -43,6 +44,11 @@ const PROVIDER_PRESETS = [
   { label: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
   { label: "Ollama", baseUrl: "http://localhost:11434/v1" },
   { label: "LM Studio", baseUrl: "http://localhost:1234/v1" },
+];
+
+const API_MODES: { value: NonNullable<Profile["apiMode"]>; label: string }[] = [
+  { value: "chat", label: "Chat Completions (/chat/completions)" },
+  { value: "responses", label: "Responses (/responses)" },
 ];
 
 function CapabilityNote({ summary }: { summary: ModelCapabilitySummary }) {
@@ -130,6 +136,7 @@ export default function SettingsModal({ onClose }: Props) {
       name: `Profile ${draft.profiles.length + 1}`,
       baseUrl: appConfig.defaultBaseUrl,
       apiKey: "",
+      apiMode: "chat",
       textModel: appConfig.defaultTextModel,
       visionModel: appConfig.defaultVisionModel,
       cachedModels: [],
@@ -295,6 +302,28 @@ export default function SettingsModal({ onClose }: Props) {
                       </button>
                     ))}
                   </div>
+                  <label className="col-span-full block">
+                    <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                      API endpoint
+                    </span>
+                    <select
+                      className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+                      value={active.apiMode ?? "chat"}
+                      onChange={(e) =>
+                        patchProfile(active.id, { apiMode: e.target.value as Profile["apiMode"] })
+                      }
+                    >
+                      {API_MODES.map((mode) => (
+                        <option key={mode.value} value={mode.value}>
+                          {mode.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="mt-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Responses sends <code>store: false</code> (stateless). Keep Chat Completions for local
+                      servers and OpenAI-compatible providers that do not implement <code>/responses</code>.
+                    </span>
+                  </label>
                   <label className="col-span-full block">
                     <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
                       API Key
@@ -705,15 +734,24 @@ export default function SettingsModal({ onClose }: Props) {
         </div>
 
         <div
-          className="flex justify-end gap-2 border-t px-5 py-3.5"
+          className="flex items-center justify-between gap-2 border-t px-5 py-3.5"
           style={{ borderColor: "var(--surface-border)" }}
         >
-          <button type="button" className="themed-btn px-4 py-1.5 text-sm" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="themed-btn-primary px-4 py-1.5 text-sm" onClick={save}>
-            Save settings
-          </button>
+          <span
+            className="font-mono text-[11px]"
+            style={{ color: "var(--text-secondary)" }}
+            title="Current build commit"
+          >
+            Build {buildCommitSha}
+          </span>
+          <div className="flex gap-2">
+            <button type="button" className="themed-btn px-4 py-1.5 text-sm" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className="themed-btn-primary px-4 py-1.5 text-sm" onClick={save}>
+              Save settings
+            </button>
+          </div>
         </div>
       </div>
     </div>

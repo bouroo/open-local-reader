@@ -20,6 +20,7 @@ export interface Profile {
   name: string;
   baseUrl: string;
   apiKey: string;
+  apiMode?: "chat" | "responses";
   textModel: string;
   visionModel: string;
   modelNote?: string;

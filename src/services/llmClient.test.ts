@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Profile } from "@/types";
-import { chatJson, errorFromResponse, extractJsonPayload, isFatalLlmError } from "./llmClient";
+import { chatJson, chatText, errorFromResponse, extractJsonPayload, isFatalLlmError } from "./llmClient";
 
 const originalFetch = globalThis.fetch;
 
@@ -112,5 +112,150 @@ describe("chatJson", () => {
       code: "vision_unsupported",
     });
     expect(count).toBe(1);
+  });
+});
+
+describe("responses API mode", () => {
+  const responsesProfile: Profile = { ...baseProfile, apiMode: "responses" };
+
+  test("chatText posts to /responses with instructions, input, store:false and parses output_text", async () => {
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+      return new Response(
+        JSON.stringify({
+          output: [
+            { type: "reasoning", summary: [{ type: "summary_text", text: "internal" }] },
+            { type: "message", role: "assistant", content: [{ type: "output_text", text: "สวัสดี" }] },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const text = await chatText(responsesProfile, [
+      { role: "system", content: "Translate to Thai." },
+      { role: "user", content: "hello" },
+    ]);
+
+    expect(text).toBe("สวัสดี");
+    expect(calls.length).toBe(1);
+    expect(calls[0].url).toBe("https://api.example.com/v1/responses");
+    expect(calls[0].body).toMatchObject({
+      model: "deepseek-chat",
+      instructions: "Translate to Thai.",
+      input: [{ role: "user", content: "hello" }],
+      temperature: 0.3,
+      store: false,
+    });
+    expect(calls[0].body.messages).toBeUndefined();
+  });
+
+  test("chatJson maps vision parts and uses text.format json_object", async () => {
+    const calls: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({
+          output: [{ type: "message", content: [{ type: "output_text", text: 'Sure!\n{"bubbles":[]}' }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const res = await chatJson<{ bubbles: unknown[] }>(responsesProfile, [
+      { role: "system", content: "OCR" },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "ocr" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AAA" } },
+        ],
+      },
+    ]);
+
+    expect(res).toEqual({ bubbles: [] });
+    expect(calls[0]).toMatchObject({
+      instructions: "OCR",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "ocr" },
+            { type: "input_image", image_url: "data:image/png;base64,AAA" },
+          ],
+        },
+      ],
+      temperature: 0,
+      store: false,
+      text: { format: { type: "json_object" } },
+    });
+    expect(calls[0].response_format).toBeUndefined();
+    expect(calls[0].messages).toBeUndefined();
+  });
+
+  test("chatJson retries without text.format when provider rejects json_object", async () => {
+    const calls: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      if (calls.length === 1) {
+        return new Response(JSON.stringify({ error: { message: "Unsupported parameter: text.format" } }), {
+          status: 400,
+        });
+      }
+      return new Response(
+        JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: '{"bubbles":[]}' }] }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const res = await chatJson<{ bubbles: unknown[] }>(responsesProfile, [{ role: "user", content: "ocr" }]);
+    expect(res).toEqual({ bubbles: [] });
+    expect(calls.length).toBe(2);
+    expect(calls[0].text).toEqual({ format: { type: "json_object" } });
+    expect(calls[1].text).toBeUndefined();
+    expect(calls[1].temperature).toBe(0);
+  });
+
+  test("chatText retries without temperature when provider rejects it", async () => {
+    const calls: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      if (calls.length === 1) {
+        return new Response(
+          JSON.stringify({
+            error: { message: "Unsupported parameter: 'temperature' is not supported with this model." },
+          }),
+          { status: 400 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const text = await chatText(responsesProfile, [{ role: "user", content: "hi" }]);
+    expect(text).toBe("ok");
+    expect(calls.length).toBe(2);
+    expect(calls[0].temperature).toBe(0.3);
+    expect(calls[1].temperature).toBeUndefined();
+    expect(calls[1].store).toBe(false);
+  });
+
+  test("chatJson reports refusal content as an error", async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          output: [
+            { type: "message", content: [{ type: "refusal", refusal: "I can't help with that." }] },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch;
+
+    await expect(chatJson(responsesProfile, [{ role: "user", content: "ocr" }])).rejects.toMatchObject({
+      message: "I can't help with that.",
+    });
   });
 });
