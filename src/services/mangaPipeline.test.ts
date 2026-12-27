@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
-  diagnoseEmptyMangaPage,
   fitText,
   getRenderScale,
-  isMangaHtml,
   isNativeVisionImageType,
-  mangaSeriesKey,
 } from "./mangaPipeline";
 
 function fakeCtx(): CanvasRenderingContext2D {
@@ -51,53 +48,6 @@ describe("fitText", () => {
     const result = fitText(ctx, "word ".repeat(40), 60, 20, 20);
     expect(result.size).toBeLessThan(20);
     expect(result.size).toBeGreaterThanOrEqual(8);
-  });
-});
-
-describe("isMangaHtml & mangaSeriesKey", () => {
-  test("detects ts_reader non-novel pages like kingofshojo", () => {
-    const html = `<script>ts_reader.run({"is_novel":false,"sources":[{"source":"Server 1","images":["https://cdn.example.com/1.webp"]}]});</script>`;
-    expect(isMangaHtml(html, "https://kingofshojo.com/this-is-how-revenge-is-done-chapter-40/")).toBe(true);
-    const novelHtml = `<script>ts_reader.run({"is_novel":true,"sources":[{"source":"Server 1","images":["https://cdn.example.com/1.webp"]}]});</script>`;
-    expect(isMangaHtml(novelHtml, "https://example.com/novel-chapter-1/")).toBe(false);
-  });
-
-  test("detects /gallery/<id>/ pages with multiple images", () => {
-    const html = `<html><body><img src="https://cdn.example.com/1.jpg"><img src="https://cdn.example.com/2.jpg"></body></html>`;
-    expect(isMangaHtml(html, "https://example.com/gallery/1796479/")).toBe(true);
-    expect(isMangaHtml(html, "https://example.com/novel/chapter-1/")).toBe(false);
-  });
-
-  test("derives consistent series key across chapter numbers", () => {
-    expect(mangaSeriesKey("https://kingofshojo.com/this-is-how-revenge-is-done-chapter-40/")).toBe(
-      "kingofshojo.com/this-is-how-revenge-is-done",
-    );
-    expect(mangaSeriesKey("https://kingofshojo.com/this-is-how-revenge-is-done-chapter-41/")).toBe(
-      "kingofshojo.com/this-is-how-revenge-is-done",
-    );
-  });
-});
-
-describe("diagnoseEmptyMangaPage", () => {
-  test("identifies mangafire.to, Turnstile challenges, and generic SPA shells", () => {
-    expect(
-      diagnoseEmptyMangaPage(
-        '<html><body><div id="root"></div></body></html>',
-        "https://mangafire.to/title/9yowx-this-is-how-revenge-is-done/chapter/0wd97y5",
-      ),
-    ).toContain("Turnstile");
-    expect(
-      diagnoseEmptyMangaPage(
-        '<html><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></html>',
-        "https://example.com/chapter/1",
-      ),
-    ).toContain("challenge");
-    expect(
-      diagnoseEmptyMangaPage('<html><body><div id="app"></div></body></html>', "https://example.com/chapter/1"),
-    ).toContain("client-side JavaScript app");
-    expect(
-      diagnoseEmptyMangaPage('<html><body><div id="app-root"></div></body></html>', "https://example.com/chapter/1"),
-    ).toContain("client-side JavaScript app");
   });
 });
 

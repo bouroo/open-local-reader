@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { formatProxyError, isKnownGatedMangaHost, parseChapter } from "./novelParser";
+import { formatProxyError, parseChapter } from "./novelParser";
+import { isKnownGatedMangaHost } from "@/plugins";
 import { errorMessage } from "@/utils/errorMessage";
 
 const win = new Window({ url: "https://example.com/book/chapter-1" });
@@ -69,23 +70,20 @@ describe("formatProxyError & errorMessage", () => {
 
   test("explains comix.li (and mirrors) openresty 404 and app-root SPA shell clearly", () => {
     const url = "https://comix.li/title/d1rr0-the-villainess-starts-from-scratch/12076516-chapter-28";
-    expect(isKnownGatedMangaHost(url)).toBe(true);
-    expect(isKnownGatedMangaHost("https://comix.st/title/abc")).toBe(true);
-    expect(isKnownGatedMangaHost("https://comix.ws/title/abc")).toBe(true);
-    expect(isKnownGatedMangaHost("https://comix.to/title/abc")).toBe(true);
+    // comix.li is supported via its own API adapter, so it is no longer treated
+    // as an ungated SPA host here.
+    expect(isKnownGatedMangaHost(url)).toBe(false);
+    expect(isKnownGatedMangaHost("https://comix.st/title/abc")).toBe(false);
+    expect(isKnownGatedMangaHost("https://mangafire.to/title/abc")).toBe(true);
 
-    const proxyMsg = formatProxyError(
+    const generic = formatProxyError(
       404,
       "",
       "<html><head><title>404 Not Found</title></head><body><center>openresty</center></body></html>",
       url,
     );
-    expect(proxyMsg).toContain("comix.li");
-    expect(proxyMsg).toContain("Turnstile");
-    expect(proxyMsg).toContain("CBZ");
-
-    const spaHtml = `<html><body class="rpage-body"><div id="app-root"></div></body></html>`;
-    expect(() => parseChapter(spaHtml, url)).toThrow("Turnstile");
+    expect(generic).toContain("comix.li");
+    expect(generic).toContain("HTTP 404");
   });
 
   test("explains Cloudflare bot-verification challenge on imhentai.xxx clearly", () => {

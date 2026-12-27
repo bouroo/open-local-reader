@@ -1,8 +1,7 @@
 import { validateUrl } from "./proxy";
+import { llmLimits, type RuntimeEnv } from "./config";
+import { createTimeoutSignal } from "./http";
 
-const MAX_REQUEST_BYTES = 25 * 1024 * 1024;
-const MAX_REDIRECTS = 3;
-const LLM_TIMEOUT_MS = 120_000;
 const ALLOWED_HEADERS = ["authorization", "content-type", "accept"];
 
 // Same-origin only: clients run on the same deployment origin and browsers
@@ -22,8 +21,10 @@ function jsonError(status: number, message: string): Response {
 
 export const onRequestOptions: PagesFunction = () => new Response(null, { status: 204 });
 
-async function handle(request: Request): Promise<Response> {
+async function handle(request: Request, env?: RuntimeEnv): Promise<Response> {
   if (isCrossSite(request)) return jsonError(403, "Cross-site requests are not allowed");
+
+  const limits = llmLimits(env);
 
   const target = request.headers.get("x-llm-target");
   if (!target) return jsonError(400, "Missing x-llm-target header");
@@ -32,7 +33,7 @@ async function handle(request: Request): Promise<Response> {
 
   const method = request.method;
   const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
-  if (body && body.byteLength > MAX_REQUEST_BYTES) return jsonError(413, "Request body too large");
+  if (body && body.byteLength > limits.maxRequestBytes) return jsonError(413, "Request body too large");
 
   const forwarded = new Headers();
   for (const name of ALLOWED_HEADERS) {
@@ -43,16 +44,15 @@ async function handle(request: Request): Promise<Response> {
   let current = first.url;
   let upstream: Response | null = null;
 
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS);
+  for (let hop = 0; hop <= limits.maxRedirects; hop++) {
+    const timer = createTimeoutSignal(limits.timeoutMs);
     try {
       upstream = await fetch(current.toString(), {
         method,
         headers: forwarded,
         body,
         redirect: "manual",
-        signal: controller.signal,
+        signal: timer.signal,
       });
     } catch (err) {
       const isTimeout = err instanceof DOMException && err.name === "AbortError";
@@ -63,7 +63,7 @@ async function handle(request: Request): Promise<Response> {
           : `Could not reach ${current.origin} — check the URL and whether the endpoint is reachable`,
       );
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
     }
     if (upstream.status >= 520 && upstream.status <= 530) {
       return jsonError(
@@ -73,7 +73,7 @@ async function handle(request: Request): Promise<Response> {
     }
     if (upstream.status < 300 || upstream.status >= 400) break;
     const location = upstream.headers.get("location");
-    if (!location || hop === MAX_REDIRECTS) return jsonError(502, "Too many redirects");
+    if (!location || hop === limits.maxRedirects) return jsonError(502, "Too many redirects");
     const next = validateUrl(new URL(location, current).toString());
     if ("error" in next) return jsonError(next.status, next.error);
     current = next.url;
@@ -88,5 +88,5 @@ async function handle(request: Request): Promise<Response> {
   });
 }
 
-export const onRequestGet: PagesFunction = ({ request }) => handle(request);
-export const onRequestPost: PagesFunction = ({ request }) => handle(request);
+export const onRequestGet: PagesFunction<RuntimeEnv> = ({ request, env }) => handle(request, env);
+export const onRequestPost: PagesFunction<RuntimeEnv> = ({ request, env }) => handle(request, env);

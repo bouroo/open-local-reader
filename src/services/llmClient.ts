@@ -1,4 +1,5 @@
 import type { LlmError, ModelInfo, Profile } from "@/types";
+import { appConfig } from "@/config";
 import { localAddressSpace, localBlockedMessage } from "@/utils/localEndpoint";
 import { parseModelInfo } from "@/utils/modelCapabilities";
 import { createTimeoutScope } from "@/utils/timeoutSignal";
@@ -13,8 +14,8 @@ export type ContentPart =
   | { type: "image_url"; image_url: { url: string } };
 
 const RELAY_PATH = "/api/llm";
-const MODELS_TIMEOUT_MS = 20_000;
-const CHAT_TIMEOUT_MS = 120_000;
+const MODELS_TIMEOUT_MS = appConfig.modelsTimeoutMs;
+const CHAT_TIMEOUT_MS = appConfig.chatTimeoutMs;
 const RESPONSE_FORMAT_RE = /response_format|json_object|json schema|structured.?output|not supported.*format/i;
 const VISION_UNSUPPORTED_RE =
   /(no vision|text[- ]only|image_url|multimodal|modalit(?:y|ies)|content.*must be a string|invalid content type|(?:does not support|not support|unsupported|cannot process).*(?:image|vision)|(?:image|vision).*(?:not supported|unsupported|not allowed|disabled|required))/i;

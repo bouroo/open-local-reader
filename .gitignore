@@ -5,3 +5,7 @@ dist
 .env
 .env.*
 .DS_Store
+.playwright-mcp
+hone-article.html
+hone-viewer.html
+bench/profile/

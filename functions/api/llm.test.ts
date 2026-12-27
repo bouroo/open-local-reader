@@ -65,4 +65,17 @@ describe("llm relay", () => {
     const res = await onRequestPost({ request } as unknown as Parameters<typeof onRequestPost>[0]);
     expect(res.status).toBe(413);
   });
+
+  test("rejects a request body over the configured limit", async () => {
+    const request = new Request(base, {
+      method: "POST",
+      headers: { "x-llm-target": "https://example.invalid/v1/chat/completions" },
+      body: new Uint8Array(2048),
+    });
+    const res = await onRequestPost({
+      request,
+      env: { LLM_MAX_REQUEST_BYTES: "1024" },
+    } as unknown as Parameters<typeof onRequestPost>[0]);
+    expect(res.status).toBe(413);
+  });
 });

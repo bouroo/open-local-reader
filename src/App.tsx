@@ -21,16 +21,16 @@ import {
 } from "@/services/storage";
 import { fetchHtml, parseChapter } from "@/services/novelParser";
 import {
-  detectBubbles,
-  diagnoseEmptyMangaPage,
-  extractImages,
-  extractMangaNav,
-  extractSequentialTailSpec,
+  diagnoseUnreadablePage,
   formatSequentialPageUrl,
-  isMangaHtml,
+  isMangaSite,
+  mangaSeriesKey,
+  resolveSiteChapter,
+} from "@/plugins";
+import {
+  detectBubbles,
   loadPageObjectUrl,
   loadProxyImage,
-  mangaSeriesKey,
   unzipCbz,
 } from "@/services/mangaPipeline";
 import { isFatalLlmError } from "@/services/llmClient";
@@ -251,14 +251,15 @@ export default function App() {
       setError(null);
       setLoading("Extracting manga pages…");
       try {
-        const images = extractImages(html, url);
+        const chapter = await resolveSiteChapter({ url, html, signal });
+        const images = chapter.images;
         if (images.length === 0) {
-          throw new Error(diagnoseEmptyMangaPage(html, url));
+          throw new Error(diagnoseUnreadablePage({ url, html }));
         }
         const doc = new DOMParser().parseFromString(html, "text/html");
         const title = doc.querySelector("h1")?.textContent?.trim() || doc.title || url;
-        const nav = extractMangaNav(html, url);
-        const seriesKey = mangaSeriesKey(url);
+        const nav = { prevUrl: chapter.prevUrl, nextUrl: chapter.nextUrl };
+        const seriesKey = chapter.seriesKey;
         const cached = await getManga(url);
         if (runId !== runIdRef.current || signal?.aborted) return;
 
@@ -378,7 +379,7 @@ export default function App() {
 
         // Probe sequential tail pages when HTML only SSR'd a truncated 1..N preview
         // (e.g. MangaHub network pages emit pages 1..6 while 7..N exist on CDN).
-        const tail = downloadFailed === 0 ? extractSequentialTailSpec(images, html, url) : null;
+        const tail = downloadFailed === 0 ? chapter.tail ?? null : null;
         if (tail) {
           let cursor = tail.start;
           let confirmedMore = false;
@@ -543,7 +544,7 @@ export default function App() {
       try {
         const html = await fetchHtml(url, controller.signal);
         if (runId !== runIdRef.current || controller.signal.aborted) return;
-        const detectedManga = isMangaHtml(html, url);
+        const detectedManga = isMangaSite({ url, html });
         const nextMode: Mode =
           forcedMode ?? (detectedManga || isMangaUrl(url, settingsRef.current.mangaUrlKeywords) ? "manga" : mode);
         setMode(nextMode);

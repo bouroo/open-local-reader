@@ -9,6 +9,7 @@ import type {
   TargetLanguage,
 } from "@/types";
 import { useSettings } from "@/settingsContext";
+import { appConfig } from "@/config";
 import { fetchModels } from "@/services/llmClient";
 import { errorMessage } from "@/utils/errorMessage";
 import {
@@ -127,10 +128,10 @@ export default function SettingsModal({ onClose }: Props) {
     const profile: Profile = {
       id: crypto.randomUUID(),
       name: `Profile ${draft.profiles.length + 1}`,
-      baseUrl: "https://api.openai.com/v1",
+      baseUrl: appConfig.defaultBaseUrl,
       apiKey: "",
-      textModel: "",
-      visionModel: "",
+      textModel: appConfig.defaultTextModel,
+      visionModel: appConfig.defaultVisionModel,
       cachedModels: [],
     };
     setModelsError(null);

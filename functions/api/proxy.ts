@@ -1,20 +1,14 @@
+import { proxyLimits, type RuntimeEnv } from "./config";
+import { createTimeoutSignal } from "./http";
+
 const CORS: Record<string, string> = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, OPTIONS",
   "access-control-allow-headers": "content-type, x-referer",
 };
 
-const MAX_BYTES = 25 * 1024 * 1024;
-const MAX_REDIRECTS = 3;
-const UPSTREAM_TIMEOUT_MS = 20_000;
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
-
-function createTimeoutSignal(ms: number): { signal: AbortSignal; cancel: () => void } {
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), ms);
-  return { signal: controller.signal, cancel: () => clearTimeout(id) };
-}
 
 function limitStream(body: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
   let received = 0;
@@ -133,68 +127,98 @@ export function validateUrl(raw: string): { url: URL } | { error: string; status
 export const onRequestOptions: PagesFunction = () => new Response(null, { status: 204, headers: CORS });
 export const onRequestHead: PagesFunction = () => jsonError(405, "Method not allowed");
 
-export const onRequestGet: PagesFunction = async ({ request }) => {
+function refererOrigin(referer: string): string {
+  try {
+    return new URL(referer).origin;
+  } catch {
+    return "";
+  }
+}
+
+export const onRequestGet: PagesFunction<RuntimeEnv> = async ({ request, env }) => {
   const incoming = new URL(request.url);
   const target = incoming.searchParams.get("url");
   if (!target) return jsonError(400, "Invalid url");
   const first = validateUrl(target);
   if ("error" in first) return jsonError(first.status, first.error);
 
+  const limits = proxyLimits(env);
   const referer = incoming.searchParams.get("referer") || first.url.origin;
-  let current = first.url;
-  let upstream: Response | null = null;
 
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const timer = createTimeoutSignal(UPSTREAM_TIMEOUT_MS);
-    try {
-      upstream = await fetch(current.toString(), {
-        redirect: "manual",
-        signal: timer.signal,
-        headers: {
-          "user-agent": USER_AGENT,
-          referer,
-          accept: "*/*",
-        },
+  // The URL of the last hop that was actually fetched, so a retry can start
+  // there instead of replaying the whole redirect chain.
+  let lastUrl = first.url;
+
+  const fetchUpstream = async (sendReferer: boolean, startUrl: URL = first.url): Promise<Response> => {
+    let current = startUrl;
+    let upstream: Response | null = null;
+
+    for (let hop = 0; hop <= limits.maxRedirects; hop++) {
+      const timer = createTimeoutSignal(limits.timeoutMs);
+      try {
+        upstream = await fetch(current.toString(), {
+          redirect: "manual",
+          signal: timer.signal,
+          headers: {
+            "user-agent": USER_AGENT,
+            ...(sendReferer ? { referer } : {}),
+            accept: "*/*",
+          },
+        });
+        lastUrl = current;
+      } catch (err) {
+        const isTimeout = err instanceof DOMException && err.name === "AbortError";
+        return jsonError(isTimeout ? 504 : 502, isTimeout ? "Upstream request timed out" : "Upstream fetch failed");
+      } finally {
+        timer.cancel();
+      }
+      if (upstream.status >= 520 && upstream.status <= 530) {
+        return jsonError(502, "Upstream fetch failed");
+      }
+      if (upstream.status < 300 || upstream.status >= 400) break;
+      const location = upstream.headers.get("location");
+      if (!location || hop === limits.maxRedirects) return jsonError(502, "Too many redirects");
+      const next = validateUrl(new URL(location, current).toString());
+      if ("error" in next) return jsonError(next.status, next.error);
+      current = next.url;
+      upstream = null;
+    }
+
+    if (!upstream) return jsonError(502, "Upstream fetch failed");
+
+    const length = Number(upstream.headers.get("content-length") ?? "0");
+    if (length > limits.maxBytes) return jsonError(413, "Upstream body too large");
+
+    const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
+    if (upstream.status < 200 || upstream.status >= 300) {
+      const body = await upstream.text();
+      return new Response(body.slice(0, 256 * 1024), {
+        status: upstream.status,
+        headers: { ...CORS, "content-type": contentType },
       });
-    } catch (err) {
-      const isTimeout = err instanceof DOMException && err.name === "AbortError";
-      return jsonError(isTimeout ? 504 : 502, isTimeout ? "Upstream request timed out" : "Upstream fetch failed");
-    } finally {
-      timer.cancel();
     }
-    if (upstream.status >= 520 && upstream.status <= 530) {
-      return jsonError(502, "Upstream fetch failed");
-    }
-    if (upstream.status < 300 || upstream.status >= 400) break;
-    const location = upstream.headers.get("location");
-    if (!location || hop === MAX_REDIRECTS) return jsonError(502, "Too many redirects");
-    const next = validateUrl(new URL(location, current).toString());
-    if ("error" in next) return jsonError(next.status, next.error);
-    current = next.url;
-    upstream = null;
-  }
 
-  if (!upstream) return jsonError(502, "Upstream fetch failed");
-
-  const length = Number(upstream.headers.get("content-length") ?? "0");
-  if (length > MAX_BYTES) return jsonError(413, "Upstream body too large");
-
-  const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
-  if (upstream.status < 200 || upstream.status >= 300) {
-    const body = await upstream.text();
-    return new Response(body.slice(0, 256 * 1024), {
+    const safeBody = upstream.body ? limitStream(upstream.body, limits.maxBytes) : null;
+    // Some APIs (e.g. comix.li) mark encrypted payloads with x-enc; the reader
+    // needs that header to pick the matching decryption routine.
+    const enc = upstream.headers.get("x-enc");
+    return new Response(safeBody, {
       status: upstream.status,
-      headers: { ...CORS, "content-type": contentType },
+      headers: {
+        ...CORS,
+        "content-type": contentType,
+        ...(enc ? { "x-enc": enc } : {}),
+        "cache-control": "public, max-age=86400",
+      },
     });
-  }
+  };
 
-  const safeBody = upstream.body ? limitStream(upstream.body, MAX_BYTES) : null;
-  return new Response(safeBody, {
-    status: upstream.status,
-    headers: {
-      ...CORS,
-      "content-type": contentType,
-      "cache-control": "public, max-age=86400",
-    },
-  });
+  const response = await fetchUpstream(true);
+  // Some image CDNs reject any request that carries a Referer header, so a
+  // blocked cross-origin upstream gets one retry without it — starting at the
+  // URL that was rejected instead of replaying the whole redirect chain.
+  if (response.status === 403 && refererOrigin(referer) !== lastUrl.origin) {
+    return fetchUpstream(false, lastUrl);
+  }
+  return response;
 };

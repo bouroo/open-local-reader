@@ -8,10 +8,12 @@
     "dev:vite": "vite --port 5173",
     "dev:pages": "bun run scripts/dev-pages.ts",
     "build": "tsc -b && vite build",
-    "check": "tsc -b && eslint .",
+    "check": "tsc -b && eslint . && bun run check:layers",
+    "check:layers": "bun scripts/check-layers.ts",
     "lint": "eslint .",
     "test": "bun test",
-    "preview": "wrangler pages dev dist"
+    "preview": "wrangler pages dev dist",
+    "bench": "bun run bench/bench.ts"
   },
   "dependencies": {
     "@fontsource/comic-neue": "6.0.0",

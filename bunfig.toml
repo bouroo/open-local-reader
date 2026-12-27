@@ -1,0 +1,7 @@
+# Env loading for `bun run` and `bun test`: scripts/load-env.ts applies
+# example.env -> .env -> .env.local (later files win) and never overrides a
+# value that is already present in the real shell environment.
+preload = ["./scripts/load-env.ts"]
+
+[test]
+preload = ["./scripts/load-env.ts"]

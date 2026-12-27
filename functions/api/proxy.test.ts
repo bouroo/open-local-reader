@@ -56,4 +56,22 @@ describe("proxy SSRF guard", () => {
     const res = await onRequestHead({ request } as unknown as Parameters<typeof onRequestHead>[0]);
     expect(res.status).toBe(405);
   });
+
+  test("rejects an upstream response over the configured limit", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(new Uint8Array(4096), {
+        headers: { "content-length": "4096" },
+      })) as unknown as typeof fetch;
+    try {
+      const request = new Request("https://example.test/api/proxy?url=https://example.com/");
+      const res = await onRequestGet({
+        request,
+        env: { PROXY_MAX_BYTES: "1024" },
+      } as unknown as Parameters<typeof onRequestGet>[0]);
+      expect(res.status).toBe(413);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
