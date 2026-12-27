@@ -27,6 +27,17 @@ async function images(html: string, url: string): Promise<string[]> {
   return chapter.images;
 }
 
+function stubFetch(handler: (url: string) => Response | Promise<Response>): () => void {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    return handler(url);
+  }) as unknown as typeof fetch;
+  return () => {
+    globalThis.fetch = original;
+  };
+}
+
 describe("site plugin resolution", () => {
   test("reads ts_reader.run sources (MangaKimi-style)", async () => {
     const payload = JSON.stringify({
@@ -62,6 +73,24 @@ describe("site plugin resolution", () => {
     expect(await images(html, "https://example.com/chapter/5/")).toEqual([
       "https://example.com/uploads/001.jpg",
       "https://example.com/uploads/002.jpg",
+    ]);
+  });
+
+  test("prefers full-size srcset, original attrs, picture sources, and gallery links", async () => {
+    const html = `<html><body>
+      <img src="/uploads/a-small.jpg" srcset="/uploads/a-small.jpg 300w, /uploads/a-big.jpg 1200w">
+      <img src="/uploads/placeholder.gif" data-original="/uploads/b.jpg">
+      <a href="/uploads/c.jpg"><img src="/uploads/c-thumb.jpg"></a>
+      <picture>
+        <source srcset="/uploads/d-small.jpg 400w, /uploads/d-big.jpg 1600w">
+        <img src="/uploads/d-small.jpg">
+      </picture>
+    </body></html>`;
+    expect(await images(html, "https://example.com/chapter/5/")).toEqual([
+      "https://example.com/uploads/a-big.jpg",
+      "https://example.com/uploads/b.jpg",
+      "https://example.com/uploads/c.jpg",
+      "https://example.com/uploads/d-big.jpg",
     ]);
   });
 
@@ -132,7 +161,7 @@ describe("site plugin resolution", () => {
     ]);
   });
 
-  test("extracts numbered hentai-one article pages while skipping cover and other articles", async () => {
+  test("upgrades hentai-one article thumbnails to full-resolution viewer pages", async () => {
     const html = `<html><body>
       <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/cover.webp">
       <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/10.webp">
@@ -140,11 +169,59 @@ describe("site plugin resolution", () => {
       <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/2.webp">
       <img src="https://cdn.imagedeliveries.com/9999999/thumbnails/1.webp">
     </body></html>`;
-    expect(await images(html, "https://en.hentai-one.com/articles/4431428")).toEqual([
-      "https://cdn.imagedeliveries.com/4431428/thumbnails/1.webp",
-      "https://cdn.imagedeliveries.com/4431428/thumbnails/2.webp",
-      "https://cdn.imagedeliveries.com/4431428/thumbnails/10.webp",
-    ]);
+    const viewerHtml = `<html><script>self.__next_f.push([1,"{\\"slides\\":[{\\"src\\":\\"https://cdn.imagedeliveries.com/4431428/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.webp\\"},{\\"src\\":\\"https://cdn.imagedeliveries.com/4431428/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/2.webp\\"},{\\"src\\":\\"https://cdn.imagedeliveries.com/4431428/cccccccccccccccccccccccccccccccccccccccc/10.webp\\"}]}"])</script></html>`;
+    let requested = "";
+    const restore = stubFetch((url) => {
+      requested = url;
+      return new Response(viewerHtml, { status: 200 });
+    });
+    try {
+      expect(await images(html, "https://en.hentai-one.com/articles/4431428")).toEqual([
+        "https://cdn.imagedeliveries.com/4431428/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.webp",
+        "https://cdn.imagedeliveries.com/4431428/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/2.webp",
+        "https://cdn.imagedeliveries.com/4431428/cccccccccccccccccccccccccccccccccccccccc/10.webp",
+      ]);
+      expect(requested).toContain(
+        encodeURIComponent("https://en.hentai-one.com/viewer?articleId=4431428&page=1"),
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  test("keeps hentai-one article thumbnails ordered when the viewer page is unavailable", async () => {
+    const html = `<html><body>
+      <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/cover.webp">
+      <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/10.webp">
+      <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/1.webp">
+      <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/2.webp">
+      <img src="https://cdn.imagedeliveries.com/9999999/thumbnails/1.webp">
+    </body></html>`;
+    const restore = stubFetch(() => new Response("", { status: 404 }));
+    try {
+      expect(await images(html, "https://en.hentai-one.com/articles/4431428")).toEqual([
+        "https://cdn.imagedeliveries.com/4431428/thumbnails/1.webp",
+        "https://cdn.imagedeliveries.com/4431428/thumbnails/2.webp",
+        "https://cdn.imagedeliveries.com/4431428/thumbnails/10.webp",
+      ]);
+    } finally {
+      restore();
+    }
+  });
+
+  test("reads full-resolution hentai-one viewer pages directly", async () => {
+    const html = `<html><script>self.__next_f.push([1,"{\\"slides\\":[{\\"src\\":\\"https://cdn.imagedeliveries.com/4431428/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.webp\\"},{\\"src\\":\\"https://cdn.imagedeliveries.com/4431428/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/2.webp\\"}]}"])</script></html>`;
+    const restore = stubFetch(() => {
+      throw new Error("should not fetch the viewer page again");
+    });
+    try {
+      expect(await images(html, "https://en.hentai-one.com/viewer?articleId=4431428&page=1")).toEqual([
+        "https://cdn.imagedeliveries.com/4431428/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.webp",
+        "https://cdn.imagedeliveries.com/4431428/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/2.webp",
+      ]);
+    } finally {
+      restore();
+    }
   });
 });
 
@@ -171,8 +248,13 @@ describe("chapter navigation", () => {
       <img src="https://cdn.imagedeliveries.com/4431428/thumbnails/2.webp">
       <a href="/articles/4431429">Next</a>
     </body></html>`;
-    const chapter = await resolveSiteChapter({ url: "https://en.hentai-one.com/articles/4431428", html });
-    expect(chapter.nextUrl).toBe("https://en.hentai-one.com/articles/4431429");
+    const restore = stubFetch(() => new Response("", { status: 404 }));
+    try {
+      const chapter = await resolveSiteChapter({ url: "https://en.hentai-one.com/articles/4431428", html });
+      expect(chapter.nextUrl).toBe("https://en.hentai-one.com/articles/4431429");
+    } finally {
+      restore();
+    }
   });
 
   test("falls back to the page labels when the ts_reader payload has no links", async () => {

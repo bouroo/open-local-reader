@@ -1,5 +1,5 @@
 import type { SiteChapter, SiteContext, SitePlugin } from "../types";
-import { NOISE, extractNav, imageSourceAttr } from "../shared";
+import { NOISE, extractNav, hasLazyImageSource, imageSourceAttr } from "../shared";
 import { mangaSeriesKey } from "../seriesKey";
 import { IMAGE_EXT } from "@/utils/imageFiles";
 
@@ -14,7 +14,7 @@ export function extractGenericImages(html: string, pageUrl: string): string[] {
     const raw = imageSourceAttr(img);
     if (!raw) continue;
     if (NOISE.test(raw) || NOISE.test(img.getAttribute("alt") ?? "")) continue;
-    const hasLazyAttr = Boolean(img.getAttribute("data-src") || img.getAttribute("data-lazy-src"));
+    const hasLazyAttr = hasLazyImageSource(img);
     if (!IMAGE_EXT.test(raw) && !hasLazyAttr) continue;
     try {
       const absolute = new URL(raw, pageUrl);

@@ -14,16 +14,22 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null): void {
 }
 
 const MAX_RENDER_WIDTH = 2048;
-const MAX_RENDER_HEIGHT = 4096;
+const MAX_RENDER_HEIGHT = 16384;
+const MAX_RENDER_PIXELS = 12_000_000;
 const LOW_MEM_RENDER_WIDTH = 1024;
-const LOW_MEM_RENDER_HEIGHT = 2048;
+const LOW_MEM_RENDER_HEIGHT = 8192;
+const LOW_MEM_RENDER_PIXELS = 4_000_000;
 
 export function getRenderScale(width: number, height: number, lowMemory = false): number {
   const safeW = Math.max(1, width);
   const safeH = Math.max(1, height);
   const maxW = lowMemory ? LOW_MEM_RENDER_WIDTH : MAX_RENDER_WIDTH;
   const maxH = lowMemory ? LOW_MEM_RENDER_HEIGHT : MAX_RENDER_HEIGHT;
-  return Math.min(1, maxW / safeW, maxH / safeH);
+  const maxPixels = lowMemory ? LOW_MEM_RENDER_PIXELS : MAX_RENDER_PIXELS;
+  // Cap by width, height and total pixels instead of fitting the whole page
+  // into a fixed box, so tall webtoon strips keep their full horizontal
+  // resolution rather than being downscaled into preview-quality pixels.
+  return Math.min(1, maxW / safeW, maxH / safeH, Math.sqrt(maxPixels / (safeW * safeH)));
 }
 
 function drawBubblePath(

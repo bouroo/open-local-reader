@@ -59,12 +59,15 @@ describe("mobile readability & GPU limits", () => {
     expect(res.fits).toBe(false);
   });
 
-  test("getRenderScale clamps oversized scans safely", () => {
+  test("getRenderScale keeps tall webtoon strips sharp while capping memory", () => {
     expect(getRenderScale(800, 1500)).toBe(1);
     expect(getRenderScale(4096, 1500)).toBe(0.5);
-    expect(getRenderScale(800, 8192)).toBe(0.5);
+    expect(getRenderScale(800, 8192)).toBe(1);
+    expect(getRenderScale(800, 14687)).toBe(1);
     expect(getRenderScale(2048, 1500, true)).toBe(0.5);
-    expect(getRenderScale(800, 4096, true)).toBe(0.5);
+    expect(getRenderScale(800, 4096, true)).toBe(1);
+    expect(getRenderScale(800, 14687, true)).toBeCloseTo(8192 / 14687, 5);
+    expect(getRenderScale(2000, 10000)).toBeCloseTo(Math.sqrt(12_000_000 / 20_000_000), 5);
   });
 });
 

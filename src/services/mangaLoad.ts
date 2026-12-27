@@ -3,6 +3,11 @@ import type { LlmError } from "@/types";
 import { proxyFetchUrl } from "@/utils/proxyUrl";
 import { imageFallbacks } from "@/plugins";
 import { IMAGE_EXT } from "@/utils/imageFiles";
+import {
+  isLikelyThumbnailDimensions,
+  isMeaningfullyLargerImage,
+  thumbnailUpgradeCandidates,
+} from "@/utils/imageUpgrade";
 import { createTimeoutScope } from "@/utils/timeoutSignal";
 
 export async function unzipCbz(file: File): Promise<File[]> {
@@ -50,11 +55,20 @@ export async function loadPageObjectUrl(
   }
 }
 
-export async function loadProxyImage(
+type LoadedPageImage = { blob: Blob; url: string; width: number; height: number };
+type OriginUpgradeDecision = { kind: "none" } | { kind: "rule"; rule: string };
+
+const originUpgradeDecision = new Map<string, OriginUpgradeDecision>();
+
+export function resetImageUpgradeState(): void {
+  originUpgradeDecision.clear();
+}
+
+async function loadPrimaryWithFallbacks(
   imageUrl: string,
   pageUrl: string,
   signal?: AbortSignal,
-): Promise<{ blob: Blob; url: string; width: number; height: number }> {
+): Promise<LoadedPageImage> {
   try {
     return await loadPageObjectUrl(proxyFetchUrl(imageUrl, pageUrl), signal);
   } catch (err) {
@@ -73,6 +87,67 @@ export async function loadProxyImage(
         if (nextStatus !== 404) throw nextErr;
       }
     }
+    throw err;
+  }
+}
+
+async function tryUpgradeThumbnail(
+  imageUrl: string,
+  pageUrl: string,
+  current: LoadedPageImage,
+  signal?: AbortSignal,
+): Promise<LoadedPageImage | null> {
+  if (!isLikelyThumbnailDimensions(current.width, current.height)) return null;
+  const candidates = thumbnailUpgradeCandidates(imageUrl);
+  if (candidates.length === 0) return null;
+  let origin: string;
+  try {
+    origin = new URL(imageUrl).origin;
+  } catch {
+    return null;
+  }
+  const decision = originUpgradeDecision.get(origin);
+  if (decision?.kind === "none") return null;
+  const ordered =
+    decision?.kind === "rule"
+      ? candidates.filter((candidate) => candidate.rule === decision.rule)
+      : candidates;
+  if (ordered.length === 0) return null;
+  for (const candidate of ordered) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    let loaded: LoadedPageImage;
+    try {
+      loaded = await loadPageObjectUrl(proxyFetchUrl(candidate.url, pageUrl), signal);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (err instanceof DOMException && err.name === "AbortError") throw err;
+      continue;
+    }
+    if (isMeaningfullyLargerImage(loaded, current)) {
+      originUpgradeDecision.set(origin, { kind: "rule", rule: candidate.rule });
+      return loaded;
+    }
+    URL.revokeObjectURL(loaded.url);
+  }
+  originUpgradeDecision.set(origin, { kind: "none" });
+  return null;
+}
+
+export async function loadProxyImage(
+  imageUrl: string,
+  pageUrl: string,
+  signal?: AbortSignal,
+): Promise<LoadedPageImage> {
+  const primary = await loadPrimaryWithFallbacks(imageUrl, pageUrl, signal);
+  try {
+    const upgraded = await tryUpgradeThumbnail(imageUrl, pageUrl, primary, signal);
+    if (upgraded) {
+      URL.revokeObjectURL(primary.url);
+      return upgraded;
+    }
+    return primary;
+  } catch (err) {
+    URL.revokeObjectURL(primary.url);
     throw err;
   }
 }
