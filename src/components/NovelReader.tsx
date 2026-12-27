@@ -1,6 +1,9 @@
+import { useEffect } from "react";
 import type { Chapter } from "@/types";
 import { useSettings } from "@/settingsContext";
 import { useTranslateChapter } from "@/hooks/useTranslateChapter";
+import { ensureFontLoaded } from "@/services/fontLoader";
+import { resolveFontFamily } from "@/utils/googleFonts";
 
 interface Props {
   chapter: Chapter;
@@ -18,12 +21,11 @@ export default function NovelReader({ chapter, onChange, onNavigate, onOpenGloss
     onChange,
   );
 
-  const fontFamily =
-    settings.fontFamily === "sarabun"
-      ? "var(--font-sarabun)"
-      : settings.fontFamily === "sans"
-        ? "ui-sans-serif, system-ui, sans-serif"
-        : "ui-serif, Georgia, serif";
+  const fontFamily = resolveFontFamily(settings.fontFamily);
+
+  useEffect(() => {
+    ensureFontLoaded(settings.fontFamily);
+  }, [settings.fontFamily]);
 
   const pct = total > 0 ? Math.round((translatedCount / total) * 100) : 0;
 

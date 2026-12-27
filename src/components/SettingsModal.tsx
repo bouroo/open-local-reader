@@ -10,6 +10,7 @@ import type {
 } from "@/types";
 import { useSettings } from "@/settingsContext";
 import { appConfig } from "@/config";
+import FontPicker from "@/components/FontPicker";
 import { fetchModels } from "@/services/llmClient";
 import { buildCommitSha } from "@/utils/buildInfo";
 import { errorMessage } from "@/utils/errorMessage";
@@ -691,18 +692,13 @@ export default function SettingsModal({ onClose }: Props) {
                 <option value="dark">Dark</option>
               </select>
             </label>
-            <label className="block">
+            <div className="block">
               <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Font family</span>
-              <select
-                className="themed-input mt-1 w-full px-2.5 py-1.5 text-sm"
+              <FontPicker
                 value={draft.fontFamily}
-                onChange={(e) => setDraft({ ...draft, fontFamily: e.target.value })}
-              >
-                <option value="serif">Serif</option>
-                <option value="sans">Sans</option>
-                <option value="sarabun">Sarabun</option>
-              </select>
-            </label>
+                onChange={(fontFamily) => setDraft({ ...draft, fontFamily })}
+              />
+            </div>
             <label className="block">
               <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Novel view</span>
               <select
