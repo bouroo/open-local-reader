@@ -161,6 +161,11 @@ export default function MangaCanvas({
   }, [page, pageShowOriginal, overlayStyle, fontScale, lowMemory, draftBoxes, activeImg]);
 
   function handlePointerDown(e: React.PointerEvent, b: Bubble, mode: DragState["mode"]) {
+    // On touch screens, avoid hijacking vertical webtoon scrolling with move drags
+    // unless this bubble is already selected. Tapping still opens the editor via onClick.
+    if (e.pointerType === "touch" && mode === "move" && editingId !== b.id) {
+      return;
+    }
     e.stopPropagation();
     e.preventDefault();
     (e.target as Element).setPointerCapture(e.pointerId);
@@ -266,21 +271,21 @@ export default function MangaCanvas({
               {statusLabel}
             </span>
           )}
-          <div className="ml-auto flex items-center gap-1.5">
-            <button type="button" className="themed-btn px-2 py-1 text-[11px]" onClick={addNewBubble}>
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <button type="button" className="themed-btn px-2.5 py-1 text-[11px]" onClick={addNewBubble}>
               + Bubble
             </button>
             {onRetranslatePage && (
               <button
                 type="button"
-                className="themed-btn px-2 py-1 text-[11px]"
+                className="themed-btn px-2.5 py-1 text-[11px]"
                 disabled={page.status === "translating"}
                 onClick={() => onRetranslatePage(page.id)}
               >
                 ↻ Re-translate
               </button>
             )}
-            <label className="flex cursor-pointer items-center gap-1 px-1 text-[11px]">
+            <label className="flex min-h-[28px] cursor-pointer items-center gap-1.5 px-1 text-[11px]">
               <input
                 type="checkbox"
                 checked={pageShowOriginal}
@@ -309,13 +314,13 @@ export default function MangaCanvas({
             />
             {loadFailed && (
               <div
-                className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs"
+                className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center text-xs"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <span>Could not display page {page.index + 1}.</span>
                 <button
                   type="button"
-                  className="themed-btn px-3 py-1 text-xs"
+                  className="themed-btn px-3 py-1.5 text-xs"
                   onClick={() => {
                     setLoadFailed(false);
                     setFallbackUrl(null);
@@ -339,21 +344,23 @@ export default function MangaCanvas({
         )}
 
         {isWebtoon && (
-          <div className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-            <span className="pointer-events-auto rounded-md bg-black/65 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
+          <div className="hover-reveal pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5">
+            <span className="pointer-events-auto rounded-md bg-black/65 px-2 py-1 text-[11px] font-medium text-white backdrop-blur-sm sm:py-0.5">
               #{page.index + 1}
               {page.bubbles.length > 0 ? ` · ${page.bubbles.length}` : ""}
             </span>
             <button
               type="button"
-              className="pointer-events-auto rounded-md bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm hover:bg-black/85"
+              className="pointer-events-auto rounded-md bg-black/65 px-2.5 py-1 text-[11px] text-white backdrop-blur-sm hover:bg-black/85 sm:px-2 sm:py-0.5"
               onClick={() => setPageShowOriginal((v) => !v)}
             >
               {pageShowOriginal ? "Translated" : "Orig"}
             </button>
             <button
               type="button"
-              className="pointer-events-auto rounded-md bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm hover:bg-black/85"
+              aria-label={`Add bubble to page ${page.index + 1}`}
+              title="Add bubble"
+              className="pointer-events-auto rounded-md bg-black/65 px-2.5 py-1 text-[11px] text-white backdrop-blur-sm hover:bg-black/85 sm:px-2 sm:py-0.5"
               onClick={addNewBubble}
             >
               +
@@ -361,7 +368,9 @@ export default function MangaCanvas({
             {onRetranslatePage && (
               <button
                 type="button"
-                className="pointer-events-auto rounded-md bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm hover:bg-black/85 disabled:opacity-50"
+                aria-label={`Re-translate page ${page.index + 1}`}
+                title="Re-translate page"
+                className="pointer-events-auto rounded-md bg-black/65 px-2.5 py-1 text-[11px] text-white backdrop-blur-sm hover:bg-black/85 disabled:opacity-50 sm:px-2 sm:py-0.5"
                 disabled={page.status === "translating"}
                 onClick={() => onRetranslatePage(page.id)}
               >
@@ -374,7 +383,7 @@ export default function MangaCanvas({
         {isWebtoon && statusLabel && (
           <div className="absolute right-2 top-2 z-10 flex items-center gap-1.5">
             <span
-              className="rounded-md px-2 py-0.5 text-[11px] font-medium shadow backdrop-blur-sm"
+              className="max-w-[60vw] truncate rounded-md px-2 py-1 text-[11px] font-medium shadow backdrop-blur-sm sm:py-0.5"
               style={{
                 background: page.status === "error" ? "rgba(153,27,27,0.88)" : "rgba(15,23,42,0.72)",
                 color: "#ffffff",
@@ -385,7 +394,7 @@ export default function MangaCanvas({
             {page.status === "error" && onRetranslatePage && (
               <button
                 type="button"
-                className="rounded-md bg-white/90 px-2 py-0.5 text-[11px] font-medium text-neutral-900 shadow hover:bg-white"
+                className="rounded-md bg-white/90 px-2.5 py-1 text-[11px] font-medium text-neutral-900 shadow hover:bg-white sm:px-2 sm:py-0.5"
                 onClick={() => onRetranslatePage(page.id)}
               >
                 Retry
@@ -416,6 +425,7 @@ export default function MangaCanvas({
                   top: `${(box.y / page.height) * 100}%`,
                   width: `${(box.w / page.width) * 100}%`,
                   height: `${(box.h / page.height) * 100}%`,
+                  touchAction: isSelected ? "none" : undefined,
                 }}
                 onPointerDown={(e) => handlePointerDown(e, b, "move")}
                 onPointerMove={handlePointerMove}
@@ -425,11 +435,15 @@ export default function MangaCanvas({
                   if (!movedRef.current) setEditingId(b.id);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") setEditingId(b.id);
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setEditingId(b.id);
+                  }
                 }}
               >
                 <span
-                  className={`absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-se-resize rounded-sm bg-blue-500 shadow transition ${
+                  aria-hidden="true"
+                  className={`absolute -bottom-2 -right-2 h-6 w-6 cursor-se-resize rounded-sm bg-blue-500 shadow transition sm:-bottom-1.5 sm:-right-1.5 sm:h-4 sm:w-4 ${
                     isSelected ? "opacity-100" : "opacity-0 group-hover/bubble:opacity-90"
                   }`}
                   onPointerDown={(e) => handlePointerDown(e, b, "resize")}
@@ -442,18 +456,16 @@ export default function MangaCanvas({
       </div>
 
       {editing && (
-        <div className="my-2 max-w-xl px-2">
-          <MangaEditor
-            key={editing.id}
-            bubble={editing}
-            onCancel={() => setEditingId(null)}
-            onSave={(updated) => {
-              if (updated) onBubbleChange(updated, page.id);
-              else onBubbleRemove(editing.id, page.id);
-              setEditingId(null);
-            }}
-          />
-        </div>
+        <MangaEditor
+          key={editing.id}
+          bubble={editing}
+          onCancel={() => setEditingId(null)}
+          onSave={(updated) => {
+            if (updated) onBubbleChange(updated, page.id);
+            else onBubbleRemove(editing.id, page.id);
+            setEditingId(null);
+          }}
+        />
       )}
     </div>
   );

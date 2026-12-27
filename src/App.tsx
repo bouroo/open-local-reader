@@ -103,6 +103,10 @@ export default function App() {
     const root = document.documentElement;
     root.classList.toggle("dark", settings.theme === "dark");
     root.dataset.theme = settings.theme;
+    const themeColor =
+      settings.theme === "dark" ? "#0f1115" : settings.theme === "sepia" ? "#f4ecd8" : "#f8f9fb";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", themeColor);
   }, [settings.theme]);
 
   const activeProfile =
@@ -800,20 +804,32 @@ export default function App() {
 
   return (
     <SettingsContext.Provider value={ctx}>
-      <div className="min-h-screen" style={{ background: "var(--surface-bg)", color: "var(--text-primary)" }}>
+      <div className="min-h-dvh" style={{ background: "var(--surface-bg)", color: "var(--text-primary)" }}>
         <header className="themed-header sticky top-0 z-20">
-          <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-2.5 px-4 py-2.5">
-            <h1 className="mr-auto text-sm font-semibold tracking-tight">Open Local Reader</h1>
+          <div className="mx-auto flex max-w-5xl items-center gap-1.5 px-3 py-2 sm:gap-2.5 sm:px-4 sm:py-2.5">
+            <h1 className="mr-auto flex min-w-0 items-center gap-2 text-sm font-semibold tracking-tight">
+              <img
+                src="/favicon.svg"
+                alt=""
+                aria-hidden="true"
+                className="h-5 w-5 shrink-0 rounded"
+              />
+              <span className="truncate sm:hidden">Local Reader</span>
+              <span className="hidden truncate sm:inline">Open Local Reader</span>
+            </h1>
 
             <div
-              className="flex overflow-hidden rounded-lg border text-xs"
+              role="group"
+              aria-label="Reader mode"
+              className="flex shrink-0 overflow-hidden rounded-lg border text-xs"
               style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}
             >
               {(["novel", "manga"] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
-                  className="px-3 py-1 font-medium capitalize transition"
+                  aria-pressed={mode === m}
+                  className="px-2.5 py-1.5 font-medium capitalize transition sm:px-3 sm:py-1"
                   style={
                     mode === m
                       ? { background: "var(--accent)", color: "#ffffff" }
@@ -831,30 +847,58 @@ export default function App() {
 
             <button
               type="button"
-              className="themed-btn px-2.5 py-1 text-xs capitalize"
+              aria-label={`Theme: ${settings.theme}. Click to cycle`}
               title="Cycle theme (dark / light / sepia)"
+              className="themed-btn flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-xs capitalize sm:px-2.5 sm:py-1"
               onClick={() => {
                 const next =
                   settings.theme === "dark" ? "light" : settings.theme === "light" ? "sepia" : "dark";
                 update({ theme: next });
               }}
             >
-              {settings.theme}
+              {settings.theme === "dark" ? (
+                <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              ) : settings.theme === "sepia" ? (
+                <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                  <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+                </svg>
+              ) : (
+                <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="5" />
+                  <line x1="12" y1="1" x2="12" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="23" />
+                  <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+                  <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+                  <line x1="1" y1="12" x2="3" y2="12" />
+                  <line x1="21" y1="12" x2="23" y2="12" />
+                  <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+                  <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+                </svg>
+              )}
+              <span className="hidden sm:inline">{settings.theme}</span>
             </button>
 
             <button
               type="button"
               aria-label="Open settings"
-              className="themed-btn flex items-center gap-1.5 px-2.5 py-1 text-xs"
+              className="themed-btn flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-xs sm:px-2.5 sm:py-1"
               onClick={() => setSettingsOpen(true)}
             >
               <span
-                className="inline-block h-2 w-2 rounded-full"
+                className="inline-block h-2 w-2 shrink-0 rounded-full"
                 style={{ background: activeReady ? "#10b981" : "#f59e0b" }}
                 aria-hidden="true"
               />
-              <span className="max-w-[120px] truncate">{activeProfile ? activeProfile.name : "Setup API"}</span>
-              <span aria-hidden="true">⚙</span>
+              <span className="hidden max-w-[120px] truncate sm:inline">
+                {activeProfile ? activeProfile.name : "Setup API"}
+              </span>
+              <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
             </button>
           </div>
         </header>
@@ -862,10 +906,10 @@ export default function App() {
         <UrlInputBar onUrl={handleUrl} onFiles={handleFiles} loading={Boolean(loading)} />
 
         {error && (
-          <div className="mx-auto max-w-5xl px-4">
+          <div className="mx-auto max-w-5xl px-3 sm:px-4">
             <div
               role="alert"
-              className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border px-3.5 py-2.5 text-sm"
+              className="mb-3 flex flex-wrap items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm sm:gap-3"
               style={{
                 background: "var(--danger-bg)",
                 borderColor: "var(--danger-border)",
@@ -873,7 +917,7 @@ export default function App() {
               }}
             >
               <span className="min-w-0 flex-1 break-words">{error}</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {mode === "manga" && manga && !translatingManga && manga.pages.some((p) => p.status !== "done") && (
                   <button
                     type="button"
@@ -903,14 +947,14 @@ export default function App() {
         )}
 
         {loading && !manga && (
-          <div className="mx-auto max-w-5xl px-4">
+          <div className="mx-auto max-w-5xl px-3 sm:px-4">
             <p aria-live="polite" className="mb-3 text-xs" style={{ color: "var(--text-secondary)" }}>
               {loading}
             </p>
           </div>
         )}
 
-        <main>
+        <main className="pb-[env(safe-area-inset-bottom)]">
           {mode === "novel" && chapter && (
             <NovelReader
               chapter={chapter}
@@ -920,214 +964,262 @@ export default function App() {
             />
           )}
           {mode === "novel" && !chapter && !loading && (
-            <div className="mx-auto max-w-2xl px-4 py-12">
-              <div className="themed-card space-y-4 rounded-2xl p-6 text-center shadow-sm">
-                <h2 className="text-lg font-semibold">Ready to read novels</h2>
-                <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-                  Paste any novel chapter URL above for bilingual, side-by-side, or translated-only reading with your own LLM endpoint.
-                </p>
-                {!activeProfile && (
+            <div className="mx-auto max-w-2xl px-3 py-8 sm:px-4 sm:py-12">
+              <div className="themed-card space-y-5 rounded-2xl p-5 shadow-sm sm:p-7">
+                <div className="space-y-2 text-center">
+                  <h2 className="text-lg font-semibold tracking-tight sm:text-xl">Ready to read novels</h2>
+                  <p className="text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                    Paste any novel chapter URL above for bilingual, side-by-side, or translated-only reading with your own LLM endpoint.
+                  </p>
+                </div>
+                <ol
+                  className="grid grid-cols-1 gap-2.5 text-left text-xs sm:grid-cols-3"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <li className="rounded-xl border p-3" style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}>
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>1. Connect API</span>
+                    <p className="mt-1">Add OpenAI, OpenRouter, Gemini, Ollama, or LM Studio in Settings.</p>
+                  </li>
+                  <li className="rounded-xl border p-3" style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}>
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>2. Paste chapter URL</span>
+                    <p className="mt-1">Translations run locally in your browser and cache for offline re-reading.</p>
+                  </li>
+                  <li className="rounded-xl border p-3" style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}>
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>3. Tailor your view</span>
+                    <p className="mt-1">Switch layouts, fonts, themes, and series glossary terms anytime.</p>
+                  </li>
+                </ol>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {!activeProfile && (
+                    <button
+                      type="button"
+                      className="themed-btn-primary px-4 py-2 text-sm"
+                      onClick={() => setSettingsOpen(true)}
+                    >
+                      Configure API profile
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="themed-btn-primary px-4 py-2 text-sm"
-                    onClick={() => setSettingsOpen(true)}
+                    className="themed-btn px-4 py-2 text-sm"
+                    onClick={() => setMode("manga")}
                   >
-                    Configure API profile
+                    Switch to Manga
                   </button>
-                )}
+                </div>
+                <p className="hidden text-center text-[11px] sm:block" style={{ color: "var(--text-secondary)" }}>
+                  Shortcuts: press <kbd className="rounded border px-1 font-mono" style={{ borderColor: "var(--surface-border)" }}>[</kbd> /{" "}
+                  <kbd className="rounded border px-1 font-mono" style={{ borderColor: "var(--surface-border)" }}>]</kbd> for previous / next chapter
+                </p>
               </div>
             </div>
           )}
 
           {mode === "manga" && manga && (
-            <div className="mx-auto max-w-4xl px-2 pb-20 pt-2 sm:px-4">
+            <div
+              className={`mx-auto max-w-4xl pb-20 pt-1 sm:pt-2 ${
+                settings.mangaLayout === "webtoon" ? "px-0 sm:px-4" : "px-2 sm:px-4"
+              }`}
+            >
               <div
-                className="themed-card mb-3 space-y-2.5 rounded-xl p-3 shadow-sm"
+                className={`mb-2 sm:mb-3 sm:px-0 ${settings.mangaLayout === "webtoon" ? "px-2" : "px-0"}`}
               >
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="mr-auto text-base font-semibold tracking-tight sm:text-lg">
-                    {manga.title}
-                  </h2>
-                  <button
-                    type="button"
-                    className="themed-btn px-2.5 py-1 text-xs"
-                    onClick={() => setGlossaryFor(manga.seriesKey ?? mangaSeriesKey(manga.url))}
-                  >
-                    Glossary
-                  </button>
-                  <button
-                    type="button"
-                    className="themed-btn px-2.5 py-1 text-xs"
-                    disabled={!manga.prevUrl}
-                    onClick={() => {
-                      if (!manga.prevUrl) return;
-                      window.scrollTo({ top: 0 });
-                      handleUrl(manga.prevUrl, "manga");
-                    }}
-                  >
-                    ← Prev
-                  </button>
-                  <button
-                    type="button"
-                    className="themed-btn px-2.5 py-1 text-xs"
-                    disabled={!manga.nextUrl}
-                    onClick={() => {
-                      if (!manga.nextUrl) return;
-                      window.scrollTo({ top: 0 });
-                      handleUrl(manga.nextUrl, "manga");
-                    }}
-                  >
-                    Next →
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <div
-                    className="flex overflow-hidden rounded-lg border"
-                    style={{ borderColor: "var(--surface-border)" }}
-                  >
-                    {(["webtoon", "paged", "single"] as MangaLayout[]).map((l) => (
+                <div className="themed-card space-y-2.5 rounded-xl p-2.5 shadow-sm sm:p-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                    <h2 className="mr-auto min-w-0 break-words text-sm font-semibold tracking-tight sm:text-lg">
+                      {manga.title}
+                    </h2>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2">
                       <button
-                        key={l}
                         type="button"
-                        className="px-2.5 py-1 capitalize transition"
-                        style={
-                          settings.mangaLayout === l
-                            ? { background: "var(--accent)", color: "#fff" }
-                            : { color: "var(--text-secondary)" }
-                        }
-                        onClick={() => update({ mangaLayout: l })}
+                        className="themed-btn px-2.5 py-1 text-xs"
+                        onClick={() => setGlossaryFor(manga.seriesKey ?? mangaSeriesKey(manga.url))}
                       >
-                        {l}
+                        Glossary
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        className="themed-btn px-2.5 py-1 text-xs"
+                        disabled={!manga.prevUrl}
+                        onClick={() => {
+                          if (!manga.prevUrl) return;
+                          window.scrollTo({ top: 0 });
+                          handleUrl(manga.prevUrl, "manga");
+                        }}
+                      >
+                        ← Prev
+                      </button>
+                      <button
+                        type="button"
+                        className="themed-btn px-2.5 py-1 text-xs"
+                        disabled={!manga.nextUrl}
+                        onClick={() => {
+                          if (!manga.nextUrl) return;
+                          window.scrollTo({ top: 0 });
+                          handleUrl(manga.nextUrl, "manga");
+                        }}
+                      >
+                        Next →
+                      </button>
+                    </div>
                   </div>
 
-                  <div
-                    className="flex overflow-hidden rounded-lg border"
-                    style={{ borderColor: "var(--surface-border)" }}
-                  >
-                    {(
-                      [
-                        { id: "clean", label: "Clean" },
-                        { id: "subtle", label: "Subtle" },
-                        { id: "original", label: "Original" },
-                      ] as { id: OverlayStyle; label: string }[]
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className="px-2.5 py-1 transition"
-                        style={
-                          settings.overlayStyle === opt.id
-                            ? { background: "var(--accent)", color: "#fff" }
-                            : { color: "var(--text-secondary)" }
-                        }
-                        onClick={() => update({ overlayStyle: opt.id })}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
+                  <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5 text-xs sm:flex-wrap sm:overflow-visible sm:pb-0">
+                    <div
+                      role="group"
+                      aria-label="Manga layout"
+                      className="flex shrink-0 overflow-hidden rounded-lg border"
+                      style={{ borderColor: "var(--surface-border)" }}
+                    >
+                      {(["webtoon", "paged", "single"] as MangaLayout[]).map((l) => (
+                        <button
+                          key={l}
+                          type="button"
+                          aria-pressed={settings.mangaLayout === l}
+                          className="whitespace-nowrap px-2.5 py-1 capitalize transition"
+                          style={
+                            settings.mangaLayout === l
+                              ? { background: "var(--accent)", color: "#fff" }
+                              : { color: "var(--text-secondary)" }
+                          }
+                          onClick={() => update({ mangaLayout: l })}
+                        >
+                          {l}
+                        </button>
+                      ))}
+                    </div>
 
-                  <div
-                    className="flex items-center overflow-hidden rounded-lg border"
-                    style={{ borderColor: "var(--surface-border)" }}
-                    title="Overlay text size scale"
-                  >
+                    <div
+                      role="group"
+                      aria-label="Overlay style"
+                      className="flex shrink-0 overflow-hidden rounded-lg border"
+                      style={{ borderColor: "var(--surface-border)" }}
+                    >
+                      {(
+                        [
+                          { id: "clean", label: "Clean" },
+                          { id: "subtle", label: "Subtle" },
+                          { id: "original", label: "Original" },
+                        ] as { id: OverlayStyle; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={settings.overlayStyle === opt.id}
+                          className="whitespace-nowrap px-2.5 py-1 transition"
+                          style={
+                            settings.overlayStyle === opt.id
+                              ? { background: "var(--accent)", color: "#fff" }
+                              : { color: "var(--text-secondary)" }
+                          }
+                          onClick={() => update({ overlayStyle: opt.id })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div
+                      className="flex shrink-0 items-center overflow-hidden rounded-lg border"
+                      style={{ borderColor: "var(--surface-border)" }}
+                      title="Overlay text size scale"
+                    >
+                      <button
+                        type="button"
+                        aria-label="Decrease overlay text size"
+                        className="px-2 py-1 transition hover:bg-[var(--surface-muted)] disabled:opacity-40"
+                        disabled={settings.overlayFontScale <= 0.85}
+                        onClick={() =>
+                          update({
+                            overlayFontScale: Math.max(0.85, Number((settings.overlayFontScale - 0.1).toFixed(2))),
+                          })
+                        }
+                      >
+                        A−
+                      </button>
+                      <span
+                        className="px-1.5 text-[11px] tabular-nums"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {Math.round(settings.overlayFontScale * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase overlay text size"
+                        className="px-2 py-1 transition hover:bg-[var(--surface-muted)] disabled:opacity-40"
+                        disabled={settings.overlayFontScale >= 1.5}
+                        onClick={() =>
+                          update({
+                            overlayFontScale: Math.min(1.5, Number((settings.overlayFontScale + 0.1).toFixed(2))),
+                          })
+                        }
+                      >
+                        A+
+                      </button>
+                    </div>
+
                     <button
                       type="button"
-                      aria-label="Decrease overlay text size"
-                      className="px-2 py-1 transition hover:bg-[var(--surface-muted)] disabled:opacity-40"
-                      disabled={settings.overlayFontScale <= 0.85}
-                      onClick={() =>
-                        update({
-                          overlayFontScale: Math.max(0.85, Number((settings.overlayFontScale - 0.1).toFixed(2))),
-                        })
+                      aria-pressed={settings.lowMemoryMode}
+                      title="Low memory mode: smaller canvas/upload caps, tight lazy buffer, sequential loading"
+                      className="shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs transition"
+                      style={
+                        settings.lowMemoryMode
+                          ? { background: "var(--accent)", borderColor: "var(--accent)", color: "#fff" }
+                          : { borderColor: "var(--surface-border)", color: "var(--text-secondary)" }
                       }
+                      onClick={() => update({ lowMemoryMode: !settings.lowMemoryMode })}
                     >
-                      A−
+                      Low mem
                     </button>
-                    <span
-                      className="px-1.5 text-[11px] tabular-nums"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      {Math.round(settings.overlayFontScale * 100)}%
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Increase overlay text size"
-                      className="px-2 py-1 transition hover:bg-[var(--surface-muted)] disabled:opacity-40"
-                      disabled={settings.overlayFontScale >= 1.5}
-                      onClick={() =>
-                        update({
-                          overlayFontScale: Math.min(1.5, Number((settings.overlayFontScale + 0.1).toFixed(2))),
-                        })
-                      }
-                    >
-                      A+
-                    </button>
-                  </div>
 
-                  <button
-                    type="button"
-                    aria-pressed={settings.lowMemoryMode}
-                    title="Low memory mode: smaller canvas/upload caps, tight lazy buffer, sequential loading"
-                    className="rounded-lg border px-2.5 py-1 text-xs transition"
-                    style={
-                      settings.lowMemoryMode
-                        ? { background: "var(--accent)", borderColor: "var(--accent)", color: "#fff" }
-                        : { borderColor: "var(--surface-border)", color: "var(--text-secondary)" }
-                    }
-                    onClick={() => update({ lowMemoryMode: !settings.lowMemoryMode })}
-                  >
-                    Low mem
-                  </button>
-
-                  <div className="ml-auto flex items-center gap-2">
-                    {translatingManga ? (
-                      <button type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={stopMangaWork}>
-                        Stop
-                      </button>
-                    ) : (
-                      <>
-                        {manga.pages.some((p) => p.status !== "done") && (
+                    <div className="flex shrink-0 items-center gap-2 sm:ml-auto">
+                      {translatingManga ? (
+                        <button type="button" className="themed-btn whitespace-nowrap px-2.5 py-1 text-xs" onClick={stopMangaWork}>
+                          Stop
+                        </button>
+                      ) : (
+                        <>
+                          {manga.pages.some((p) => p.status !== "done") && (
+                            <button
+                              type="button"
+                              className="themed-btn-primary whitespace-nowrap px-2.5 py-1 text-xs"
+                              onClick={handleRetryFailedPages}
+                            >
+                              Translate remaining
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="themed-btn-primary px-2.5 py-1 text-xs"
-                            onClick={handleRetryFailedPages}
+                            className="themed-btn whitespace-nowrap px-2.5 py-1 text-xs"
+                            onClick={handleRetranslateChapter}
                           >
-                            Translate remaining
+                            ↻ Re-translate
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="themed-btn px-2.5 py-1 text-xs"
-                          onClick={handleRetranslateChapter}
-                        >
-                          ↻ Re-translate
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {mangaProgress && (
-                  <div className="flex items-center gap-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    <div className="h-1.5 flex-1 overflow-hidden rounded-full" style={{ background: "var(--surface-muted)" }}>
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{ width: `${progressPct}%`, background: "var(--accent)" }}
-                      />
+                        </>
+                      )}
                     </div>
-                    <span className="shrink-0 tabular-nums">
-                      Loaded {mangaProgress.downloaded}/{mangaProgress.total} · Translated{" "}
-                      {mangaProgress.translated}/{mangaProgress.total}
-                      {mangaProgress.failed > 0 ? ` · Failed ${mangaProgress.failed}` : ""}
-                      {translatingManga ? "…" : ""}
-                    </span>
                   </div>
-                )}
+
+                  {mangaProgress && (
+                    <div className="flex items-center gap-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full" style={{ background: "var(--surface-muted)" }}>
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{ width: `${progressPct}%`, background: "var(--accent)" }}
+                        />
+                      </div>
+                      <span className="shrink-0 tabular-nums">
+                        {mangaProgress.translated}/{mangaProgress.total} done
+                        <span className="hidden sm:inline">
+                          {" "}· Loaded {mangaProgress.downloaded}/{mangaProgress.total}
+                        </span>
+                        {mangaProgress.failed > 0 ? ` · ${mangaProgress.failed} failed` : ""}
+                        {translatingManga ? "…" : ""}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {settings.mangaLayout === "single" ? (
@@ -1154,7 +1246,7 @@ export default function App() {
                   onRetranslatePage={handleRetranslatePage}
                 />
               ) : (
-                <div className={settings.mangaLayout === "webtoon" ? "mx-auto max-w-[820px] overflow-hidden rounded-lg shadow-md" : ""}>
+                <div className={settings.mangaLayout === "webtoon" ? "mx-auto max-w-[820px] overflow-hidden shadow-md sm:rounded-lg" : ""}>
                   {manga.pages.map((page) => (
                     <MangaCanvas
                       key={page.id}
@@ -1173,7 +1265,7 @@ export default function App() {
               )}
 
               {(manga.prevUrl || manga.nextUrl) && (
-                <div className="mt-6 flex items-center justify-between px-1">
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 px-3 sm:px-1">
                   <button
                     type="button"
                     className="themed-btn px-4 py-2 text-sm"
@@ -1184,7 +1276,8 @@ export default function App() {
                       handleUrl(manga.prevUrl, "manga");
                     }}
                   >
-                    ← Previous chapter
+                    <span className="sm:hidden">← Prev</span>
+                    <span className="hidden sm:inline">← Previous chapter</span>
                   </button>
                   <button
                     type="button"
@@ -1196,7 +1289,8 @@ export default function App() {
                       handleUrl(manga.nextUrl, "manga");
                     }}
                   >
-                    Next chapter →
+                    <span className="sm:hidden">Next →</span>
+                    <span className="hidden sm:inline">Next chapter →</span>
                   </button>
                 </div>
               )}
@@ -1204,21 +1298,57 @@ export default function App() {
           )}
 
           {mode === "manga" && !manga && !loading && (
-            <div className="mx-auto max-w-2xl px-4 py-12">
-              <div className="themed-card space-y-4 rounded-2xl p-6 text-center shadow-sm">
-                <h2 className="text-lg font-semibold">Ready to translate manga &amp; webtoons</h2>
-                <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-                  Paste a chapter URL (including <code>ts_reader</code> sites like kingofshojo) or drag &amp; drop a CBZ archive or images above.
-                </p>
-                {!activeProfile?.visionModel?.trim() && (
+            <div className="mx-auto max-w-2xl px-3 py-8 sm:px-4 sm:py-12">
+              <div className="themed-card space-y-5 rounded-2xl p-5 shadow-sm sm:p-7">
+                <div className="space-y-2 text-center">
+                  <h2 className="text-lg font-semibold tracking-tight sm:text-xl">
+                    Ready to translate manga &amp; webtoons
+                  </h2>
+                  <p className="text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                    Paste a chapter URL (including <code>ts_reader</code> sites) or upload a CBZ archive or image files above.
+                  </p>
+                </div>
+                <ol
+                  className="grid grid-cols-1 gap-2.5 text-left text-xs sm:grid-cols-3"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <li className="rounded-xl border p-3" style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}>
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>1. Vision model</span>
+                    <p className="mt-1">Choose a vision-capable model (e.g. Gemini Flash, GPT-4o, Qwen-VL).</p>
+                  </li>
+                  <li className="rounded-xl border p-3" style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}>
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>2. Load pages</span>
+                    <p className="mt-1">Open via URL, drag &amp; drop a CBZ/ZIP, or select images from your device.</p>
+                  </li>
+                  <li className="rounded-xl border p-3" style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}>
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>3. Tap to edit</span>
+                    <p className="mt-1">Use Webtoon, Paged, or Single mode. Tap any bubble to adjust text or box.</p>
+                  </li>
+                </ol>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {!activeProfile?.visionModel?.trim() && (
+                    <button
+                      type="button"
+                      className="themed-btn-primary px-4 py-2 text-sm"
+                      onClick={() => setSettingsOpen(true)}
+                    >
+                      Select a Vision / OCR model
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="themed-btn-primary px-4 py-2 text-sm"
-                    onClick={() => setSettingsOpen(true)}
+                    className="themed-btn px-4 py-2 text-sm"
+                    onClick={() => setMode("novel")}
                   >
-                    Select a Vision / OCR model
+                    Switch to Novel
                   </button>
-                )}
+                </div>
+                <p className="hidden text-center text-[11px] sm:block" style={{ color: "var(--text-secondary)" }}>
+                  Shortcuts: <kbd className="rounded border px-1 font-mono" style={{ borderColor: "var(--surface-border)" }}>←</kbd> /{" "}
+                  <kbd className="rounded border px-1 font-mono" style={{ borderColor: "var(--surface-border)" }}>→</kbd> pages in Single mode ·{" "}
+                  <kbd className="rounded border px-1 font-mono" style={{ borderColor: "var(--surface-border)" }}>[</kbd> /{" "}
+                  <kbd className="rounded border px-1 font-mono" style={{ borderColor: "var(--surface-border)" }}>]</kbd> chapters
+                </p>
               </div>
             </div>
           )}
@@ -1228,7 +1358,7 @@ export default function App() {
           <button
             type="button"
             aria-label="Go to top"
-            className="themed-card fixed bottom-5 right-5 z-30 rounded-full px-3.5 py-2 text-xs font-medium shadow-lg transition hover:scale-105"
+            className="themed-card fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-30 rounded-full px-3.5 py-2 text-xs font-medium shadow-lg transition hover:bg-[var(--surface-muted)] sm:hover:scale-105"
             onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
           >
             ↑ Top

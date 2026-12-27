@@ -35,6 +35,7 @@ export default function FontPicker({ value, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
   const fonts = useMemo(() => filterGoogleFonts(query), [query]);
   const systemOptions = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -48,6 +49,9 @@ export default function FontPicker({ value, onChange }: Props) {
 
   useEffect(() => {
     if (!open) return;
+    requestAnimationFrame(() => {
+      dropdownRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
     function onPointerDown(event: PointerEvent) {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     }
@@ -81,7 +85,7 @@ export default function FontPicker({ value, onChange }: Props) {
         <span className="truncate" style={{ fontFamily: resolveFontFamily(value) }}>
           {labelForValue(value)}
         </span>
-        <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+        <span aria-hidden="true" className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
           {open ? "▲" : "▼"}
         </span>
       </button>
@@ -99,6 +103,7 @@ export default function FontPicker({ value, onChange }: Props) {
 
       {open && (
         <div
+          ref={dropdownRef}
           className="themed-card mt-1.5 rounded-lg shadow-lg"
           style={{ background: "var(--surface-elevated)" }}
         >
@@ -116,7 +121,7 @@ export default function FontPicker({ value, onChange }: Props) {
           <div
             role="listbox"
             aria-label="Font family"
-            className="max-h-64 overflow-auto px-1 pb-1"
+            className="max-h-56 overflow-auto overscroll-contain px-1 pb-1 sm:max-h-64"
           >
             {systemOptions.length > 0 && (
               <div className="px-1.5 py-1 text-[10px] font-medium uppercase tracking-wide" style={{ color: "var(--text-secondary)" }}>
@@ -129,7 +134,7 @@ export default function FontPicker({ value, onChange }: Props) {
                 type="button"
                 role="option"
                 aria-selected={value === option.value}
-                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-black/5"
+                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-sm transition hover:bg-[var(--surface-muted)] sm:py-1.5"
                 style={{
                   background: value === option.value ? "var(--accent-soft)" : undefined,
                 }}
@@ -160,7 +165,7 @@ export default function FontPicker({ value, onChange }: Props) {
                     type="button"
                     role="option"
                     aria-selected={selected}
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-black/5"
+                    className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-sm transition hover:bg-[var(--surface-muted)] sm:py-1.5"
                     style={{
                       background: selected ? "var(--accent-soft)" : undefined,
                       fontFamily: `"${font.family}", ${font.category}`,

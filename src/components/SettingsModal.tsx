@@ -68,10 +68,20 @@ function CapabilityNote({ summary }: { summary: ModelCapabilitySummary }) {
       <div className="flex flex-wrap items-center gap-1.5 font-medium">
         <span>{summary.badge}</span>
         {summary.contextLabel && (
-          <span className="rounded bg-black/10 px-1.5 py-0.5 text-[10px]">{summary.contextLabel}</span>
+          <span
+            className="rounded px-1.5 py-0.5 text-[10px]"
+            style={{ background: "color-mix(in srgb, currentColor 12%, transparent)" }}
+          >
+            {summary.contextLabel}
+          </span>
         )}
         {summary.jsonLabel && (
-          <span className="rounded bg-black/10 px-1.5 py-0.5 text-[10px]">{summary.jsonLabel}</span>
+          <span
+            className="rounded px-1.5 py-0.5 text-[10px]"
+            style={{ background: "color-mix(in srgb, currentColor 12%, transparent)" }}
+          >
+            {summary.jsonLabel}
+          </span>
         )}
       </div>
       <p className="mt-0.5 opacity-90">{summary.note}</p>
@@ -94,6 +104,8 @@ export default function SettingsModal({ onClose }: Props) {
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
@@ -101,6 +113,7 @@ export default function SettingsModal({ onClose }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
       if (opener?.isConnected) opener.focus();
     };
@@ -182,30 +195,30 @@ export default function SettingsModal({ onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
       onClick={onClose}
     >
       <div
-        className="themed-card flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl shadow-2xl"
+        className="themed-card flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl shadow-2xl sm:max-h-[88dvh] sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className="flex items-center justify-between border-b px-5 py-3.5"
+          className="flex items-center justify-between gap-2 border-b px-4 py-3 sm:px-5 sm:py-3.5"
           style={{ borderColor: "var(--surface-border)" }}
         >
-          <div>
-            <h2 className="text-lg font-semibold tracking-tight">Settings</h2>
-            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold tracking-tight sm:text-lg">Settings</h2>
+            <p className="hidden text-xs sm:block" style={{ color: "var(--text-secondary)" }}>
               Models are stored per provider profile and never switched automatically.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              className="themed-btn px-2.5 py-1 text-xs"
+              className="themed-btn hidden px-2.5 py-1 text-xs sm:inline-block"
               onClick={() => bodyRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
             >
               Top
@@ -216,7 +229,7 @@ export default function SettingsModal({ onClose }: Props) {
           </div>
         </div>
 
-        <div ref={bodyRef} className="flex-1 space-y-6 overflow-auto p-5 text-sm">
+        <div ref={bodyRef} className="flex-1 space-y-6 overflow-auto overscroll-contain p-4 text-sm sm:p-5">
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-semibold">API profiles</h3>
@@ -384,45 +397,47 @@ export default function SettingsModal({ onClose }: Props) {
                         return (
                           <div
                             key={m.id}
-                            className="flex flex-wrap items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                            className="flex flex-col gap-1.5 rounded-md border px-2.5 py-2 text-xs sm:flex-row sm:items-center sm:gap-2 sm:px-2 sm:py-1"
                             style={{ borderColor: "var(--surface-border)" }}
                           >
-                            <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{m.id}</span>
-                            {m.supportsVision === true && (
-                              <span
-                                className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                style={{ background: "var(--ok-bg)", color: "var(--ok-text)" }}
+                            <span className="min-w-0 flex-1 break-all font-mono text-[11px] sm:truncate sm:break-normal">{m.id}</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {m.supportsVision === true && (
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={{ background: "var(--ok-bg)", color: "var(--ok-text)" }}
+                                >
+                                  Vision{m.visionSource === "heuristic" ? "?" : ""}
+                                </span>
+                              )}
+                              {m.supportsVision === false && (
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px]"
+                                  style={{ background: "var(--surface-muted)", color: "var(--text-secondary)" }}
+                                >
+                                  Text
+                                </span>
+                              )}
+                              {ctx && (
+                                <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                                  {ctx}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                className={isText ? "themed-btn-primary px-2 py-0.5 text-[10px]" : "themed-btn px-2 py-0.5 text-[10px]"}
+                                onClick={() => patchProfile(active.id, { textModel: m.id })}
                               >
-                                Vision{m.visionSource === "heuristic" ? "?" : ""}
-                              </span>
-                            )}
-                            {m.supportsVision === false && (
-                              <span
-                                className="rounded px-1.5 py-0.5 text-[10px]"
-                                style={{ background: "var(--surface-muted)", color: "var(--text-secondary)" }}
+                                {isText ? "Text ✓" : "Set Text"}
+                              </button>
+                              <button
+                                type="button"
+                                className={isVision ? "themed-btn-primary px-2 py-0.5 text-[10px]" : "themed-btn px-2 py-0.5 text-[10px]"}
+                                onClick={() => patchProfile(active.id, { visionModel: m.id })}
                               >
-                                Text
-                              </span>
-                            )}
-                            {ctx && (
-                              <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-                                {ctx}
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              className={isText ? "themed-btn-primary px-2 py-0.5 text-[10px]" : "themed-btn px-2 py-0.5 text-[10px]"}
-                              onClick={() => patchProfile(active.id, { textModel: m.id })}
-                            >
-                              {isText ? "Text ✓" : "Set Text"}
-                            </button>
-                            <button
-                              type="button"
-                              className={isVision ? "themed-btn-primary px-2 py-0.5 text-[10px]" : "themed-btn px-2 py-0.5 text-[10px]"}
-                              onClick={() => patchProfile(active.id, { visionModel: m.id })}
-                            >
-                              {isVision ? "Vision ✓" : "Set Vision"}
-                            </button>
+                                {isVision ? "Vision ✓" : "Set Vision"}
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -649,7 +664,7 @@ export default function SettingsModal({ onClose }: Props) {
               <span>
                 <span className="font-medium">Low memory mode (recommended for mobile / older devices)</span>
                 <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                  Tightens lazy canvas buffer (300px), caps canvas size at 1024×2048, caps vision uploads at 1200px,
+                  Tightens lazy canvas buffer (450px), caps canvas size at 1024×2048, caps vision uploads at 1200px,
                   loads and translates pages sequentially (concurrency 1), and disables neighbor prefetching in Single mode.
                 </span>
               </span>
@@ -678,7 +693,7 @@ export default function SettingsModal({ onClose }: Props) {
             </label>
           </section>
 
-          <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <h3 className="col-span-full font-semibold">Reader Appearance</h3>
             <label className="block">
               <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Theme</span>
@@ -692,13 +707,6 @@ export default function SettingsModal({ onClose }: Props) {
                 <option value="dark">Dark</option>
               </select>
             </label>
-            <div className="block">
-              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Font family</span>
-              <FontPicker
-                value={draft.fontFamily}
-                onChange={(fontFamily) => setDraft({ ...draft, fontFamily })}
-              />
-            </div>
             <label className="block">
               <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Novel view</span>
               <select
@@ -713,6 +721,13 @@ export default function SettingsModal({ onClose }: Props) {
                 <option value="side-by-side">Side by side</option>
               </select>
             </label>
+            <div className="col-span-full block">
+              <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Font family</span>
+              <FontPicker
+                value={draft.fontFamily}
+                onChange={(fontFamily) => setDraft({ ...draft, fontFamily })}
+              />
+            </div>
             <label className="col-span-full block">
               <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
                 Novel font size: {draft.fontSize}px
@@ -730,7 +745,7 @@ export default function SettingsModal({ onClose }: Props) {
         </div>
 
         <div
-          className="flex items-center justify-between gap-2 border-t px-5 py-3.5"
+          className="flex flex-wrap items-center justify-between gap-2 border-t px-4 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3.5"
           style={{ borderColor: "var(--surface-border)" }}
         >
           <span

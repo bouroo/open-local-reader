@@ -78,12 +78,40 @@ html[data-theme="dark"] {
   color-scheme: dark;
 }
 
+html,
+body {
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
   background: var(--surface-bg);
   color: var(--text-primary);
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Sarabun", sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+button,
+label,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+[role="button"]:focus-visible,
+summary:focus-visible,
+label:has(> input[type="file"]:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+input[type="range"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--accent);
 }
 
 .themed-input {
@@ -141,7 +169,67 @@ body {
 }
 
 .themed-header {
-  background: color-mix(in srgb, var(--surface-card) 88%, transparent);
+  background: color-mix(in srgb, var(--surface-card) 90%, transparent);
   border-bottom: 1px solid var(--surface-border);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Keep overlay controls visible on touch devices that have no hover state. */
+.hover-reveal {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.group:hover .hover-reveal,
+.group:focus-within .hover-reveal {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .hover-reveal {
+    opacity: 0.92;
+  }
+}
+
+/* Prevent iOS Safari from auto-zooming the viewport on focused form controls. */
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Comfortable tap sizing on touch screens. */
+@media (pointer: coarse) {
+  .themed-btn,
+  .themed-btn-primary {
+    min-height: 36px;
+  }
+  input[type="range"] {
+    min-height: 32px;
+  }
+}
+
+/* Hide scrollbars on horizontally scrollable control strips while keeping swipe scrolling. */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

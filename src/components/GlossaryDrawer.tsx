@@ -13,6 +13,8 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
@@ -20,6 +22,7 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
       if (opener?.isConnected) opener.focus();
     };
@@ -37,7 +40,7 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[1px]" onClick={onClose}>
       <aside
-        className="flex h-full w-full max-w-md flex-col border-l p-4 shadow-2xl"
+        className="flex h-full w-full max-w-md flex-col border-l px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl"
         style={{ background: "var(--surface-card)", borderColor: "var(--surface-border)" }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
@@ -49,7 +52,7 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              className="themed-btn px-2 py-1 text-xs"
+              className="themed-btn px-2.5 py-1 text-xs"
               onClick={() => listRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
             >
               Top
@@ -62,7 +65,7 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
         <p className="mb-3 truncate text-xs" style={{ color: "var(--text-secondary)" }}>
           Series: <span className="font-mono">{seriesKey}</span> — applied on the next translation.
         </p>
-        <div ref={listRef} className="flex-1 space-y-2.5 overflow-auto pr-1">
+        <div ref={listRef} className="flex-1 space-y-2.5 overflow-auto overscroll-contain pr-1">
           {entries.length === 0 && (
             <div
               className="rounded-lg border border-dashed p-4 text-center text-xs"
@@ -74,27 +77,27 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
           {entries.map((entry, i) => (
             <div
               key={i}
-              className="grid grid-cols-[1fr_1fr_auto] gap-1.5 rounded-lg border p-2"
+              className="grid grid-cols-[1fr_1fr_auto] gap-2 rounded-lg border p-2.5"
               style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}
             >
               <input
                 aria-label="Source term"
                 placeholder="Source"
-                className="themed-input px-2 py-1 text-xs"
+                className="themed-input min-w-0 px-2 py-1.5 text-xs"
                 value={entry.source}
                 onChange={(e) => updateEntry(i, { source: e.target.value })}
               />
               <input
                 aria-label="Target term"
                 placeholder="Target"
-                className="themed-input px-2 py-1 text-xs"
+                className="themed-input min-w-0 px-2 py-1.5 text-xs"
                 value={entry.target}
                 onChange={(e) => updateEntry(i, { target: e.target.value })}
               />
               <button
                 type="button"
                 aria-label="Delete entry"
-                className="rounded px-2 text-sm transition hover:opacity-80"
+                className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-base transition hover:bg-[var(--danger-bg)] hover:opacity-90"
                 style={{ color: "var(--danger-text)" }}
                 onClick={() => commit(entries.filter((_, idx) => idx !== i))}
               >
@@ -103,7 +106,7 @@ export default function GlossaryDrawer({ seriesKey, onClose }: Props) {
               <input
                 aria-label="Note"
                 placeholder="Note / gender / tone (optional)"
-                className="themed-input col-span-3 px-2 py-1 text-[11px]"
+                className="themed-input col-span-3 px-2 py-1.5 text-[11px]"
                 value={entry.note ?? ""}
                 onChange={(e) => updateEntry(i, { note: e.target.value || undefined })}
               />

@@ -31,7 +31,7 @@ export default function UrlInputBar({ onUrl, onFiles, loading }: Props) {
 
   return (
     <div
-      className="mx-auto w-full max-w-5xl px-4 py-3"
+      className="mx-auto w-full max-w-5xl px-3 py-2.5 sm:px-4 sm:py-3"
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);
@@ -45,17 +45,23 @@ export default function UrlInputBar({ onUrl, onFiles, loading }: Props) {
       }}
     >
       <div
-        className={`flex flex-wrap items-center gap-2 rounded-xl border p-2 shadow-sm transition ${
+        className={`flex flex-col gap-2 rounded-xl border p-2 shadow-sm transition sm:flex-row sm:items-center ${
           dragging ? "ring-2" : ""
         }`}
         style={{
-          background: "var(--surface-card)",
+          background: dragging ? "var(--accent-soft)" : "var(--surface-card)",
           borderColor: dragging ? "var(--accent)" : "var(--surface-border)",
+          ...(dragging ? { "--tw-ring-color": "var(--accent)" } as React.CSSProperties : {}),
         }}
       >
-        <div className="relative min-w-[200px] flex-1">
+        <div className="relative w-full min-w-0 sm:flex-1">
           <input
             type="url"
+            inputMode="url"
+            enterKeyHint="go"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={showRecent}
@@ -65,7 +71,7 @@ export default function UrlInputBar({ onUrl, onFiles, loading }: Props) {
             }
             aria-label="Chapter or page URL"
             placeholder="Paste a novel chapter or manga/webtoon URL…"
-            className="themed-input w-full py-2 pl-3 pr-8 text-sm"
+            className="themed-input w-full py-2 pl-3 pr-9 text-sm"
             value={value}
             onChange={(e) => {
               setValue(e.target.value);
@@ -134,7 +140,8 @@ export default function UrlInputBar({ onUrl, onFiles, loading }: Props) {
             <button
               type="button"
               aria-label="Clear URL"
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-1 text-xs opacity-60 hover:opacity-100"
+              className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-sm opacity-65 transition hover:bg-[var(--surface-muted)] hover:opacity-100"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 setValue("");
                 setActiveIndex(-1);
@@ -144,7 +151,7 @@ export default function UrlInputBar({ onUrl, onFiles, loading }: Props) {
             </button>
           )}
           {showRecent && (
-            <div className="themed-card absolute left-0 top-full z-30 mt-1.5 max-h-64 w-full overflow-auto rounded-lg py-1 text-sm shadow-xl">
+            <div className="themed-card absolute left-0 top-full z-30 mt-1.5 max-h-64 w-full overflow-auto overscroll-contain rounded-lg py-1 text-sm shadow-xl">
               <div
                 className="px-3 py-1 text-[11px] font-medium uppercase tracking-wide"
                 style={{ color: "var(--text-secondary)" }}
@@ -160,7 +167,7 @@ export default function UrlInputBar({ onUrl, onFiles, loading }: Props) {
                       id={`${listboxId}-opt-${idx}`}
                       role="option"
                       aria-selected={isActive}
-                      className={`block w-full cursor-pointer truncate px-3 py-1.5 text-left text-xs transition ${
+                      className={`block w-full cursor-pointer truncate px-3 py-2.5 text-left text-xs transition sm:py-1.5 ${
                         isActive ? "bg-[var(--surface-muted)]" : "hover:bg-[var(--surface-muted)]"
                       }`}
                       style={isActive ? { color: "var(--accent)" } : undefined}
@@ -176,29 +183,37 @@ export default function UrlInputBar({ onUrl, onFiles, loading }: Props) {
             </div>
           )}
         </div>
-        <button
-          type="button"
-          className="themed-btn-primary px-4 py-2 text-sm"
-          disabled={!value.trim() && !loading}
-          onClick={submit}
-        >
-          {loading ? "Loading…" : "Read & Translate"}
-        </button>
-        <label className="themed-btn cursor-pointer px-3 py-2 text-sm">
-          Upload CBZ / images
-          <input
-            type="file"
-            className="hidden"
-            accept=".cbz,.zip,.jpg,.jpeg,.png,.webp,.avif"
-            multiple
-            onChange={(e) => {
-              const files = Array.from(e.target.files ?? []);
-              e.target.value = "";
-              if (files.length > 0) onFiles(files);
-            }}
-          />
-        </label>
+        <div className="flex w-full shrink-0 gap-2 sm:w-auto">
+          <button
+            type="button"
+            className="themed-btn-primary flex-1 whitespace-nowrap px-4 py-2 text-center text-sm sm:flex-none"
+            disabled={!value.trim() && !loading}
+            onClick={submit}
+          >
+            {loading ? "Loading…" : "Read & Translate"}
+          </button>
+          <label className="themed-btn flex flex-1 cursor-pointer items-center justify-center whitespace-nowrap px-3 py-2 text-center text-sm sm:flex-none">
+            <span className="sm:hidden">Upload CBZ</span>
+            <span className="hidden sm:inline">Upload CBZ / images</span>
+            <input
+              type="file"
+              className="hidden"
+              accept=".cbz,.zip,.jpg,.jpeg,.png,.webp,.avif"
+              multiple
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                if (files.length > 0) onFiles(files);
+              }}
+            />
+          </label>
+        </div>
       </div>
+      {dragging && (
+        <p className="mt-1.5 text-center text-xs font-medium" style={{ color: "var(--accent)" }}>
+          Drop CBZ, ZIP, or image files to open locally
+        </p>
+      )}
     </div>
   );
 }

@@ -160,16 +160,18 @@ export default function MangaSingleReader({
   return (
     <div className="mx-auto max-w-3xl space-y-3">
       <div
-        className="themed-card flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-xs"
+        className="themed-card flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs sm:gap-2 sm:px-3"
         style={{ color: "var(--text-secondary)" }}
       >
         <button
           type="button"
-          className="themed-btn px-2.5 py-1.5 text-xs font-medium"
+          aria-label="Previous page"
+          className="themed-btn shrink-0 px-2.5 py-1.5 text-xs font-medium"
           disabled={safeIndex === 0}
           onClick={goPrev}
         >
-          ← Prev
+          <span className="sm:hidden">←</span>
+          <span className="hidden sm:inline">← Prev</span>
         </button>
 
         <input
@@ -182,7 +184,7 @@ export default function MangaSingleReader({
             onPageChange(Number(e.target.value) - 1);
             window.scrollTo({ top: 0 });
           }}
-          className="min-w-[80px] flex-1"
+          className="min-w-[60px] flex-1"
         />
 
         <span className="shrink-0 tabular-nums font-medium" style={{ color: "var(--text-primary)" }}>
@@ -191,16 +193,19 @@ export default function MangaSingleReader({
 
         <button
           type="button"
-          className="themed-btn px-2.5 py-1.5 text-xs font-medium"
+          aria-label="Next page"
+          className="themed-btn shrink-0 px-2.5 py-1.5 text-xs font-medium"
           disabled={safeIndex >= pages.length - 1}
           onClick={goNext}
         >
-          Next →
+          <span className="sm:hidden">→</span>
+          <span className="hidden sm:inline">Next →</span>
         </button>
 
         <button
           type="button"
-          className="themed-btn px-2 py-1.5 text-[11px] font-medium uppercase"
+          aria-label={`Reading direction: ${readingDirection.toUpperCase()}. Click to toggle`}
+          className="themed-btn shrink-0 px-2 py-1.5 text-[11px] font-medium uppercase"
           title="Toggle swipe / arrow reading direction"
           onClick={onToggleDirection}
         >
@@ -241,8 +246,33 @@ export default function MangaSingleReader({
         </div>
       </div>
 
+      {pages.length > 1 && (
+        <div className="themed-card flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs sm:px-3">
+          <button
+            type="button"
+            className="themed-btn px-3 py-1.5 font-medium"
+            disabled={safeIndex === 0}
+            onClick={goPrev}
+          >
+            ← Previous page
+          </button>
+          <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            {safeIndex + 1} / {pages.length}
+          </span>
+          <button
+            type="button"
+            className="themed-btn-primary px-3 py-1.5 font-medium"
+            disabled={safeIndex >= pages.length - 1}
+            onClick={goNext}
+          >
+            Next page →
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-        <span>Swipe left/right, tap edges, or use ←/→ keys to turn pages.</span>
+        <span className="sm:hidden">Swipe or tap edges to turn pages.</span>
+        <span className="hidden sm:inline">Swipe left/right, tap edges, or use ←/→ keys to turn pages.</span>
         <div className="flex items-center gap-2">
           {safeIndex === 0 && prevChapterUrl && (
             <button
