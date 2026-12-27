@@ -100,7 +100,7 @@ async function fetchChapterPayload(
 ): Promise<EzMangaChapterPayload | null> {
   const apiUrl = `${API_ORIGIN}/api/v1/series/${encodeURIComponent(ref.seriesSlug)}/chapters/${encodeURIComponent(ref.chapterSlug)}`;
   try {
-    const res = await fetch(proxyFetchUrl(apiUrl, pageUrl), { signal });
+    const res = await fetch(proxyFetchUrl(apiUrl, pageUrl), { signal, cache: "no-store" });
     if (!res.ok) return null;
     return (await res.json()) as EzMangaChapterPayload;
   } catch (err) {

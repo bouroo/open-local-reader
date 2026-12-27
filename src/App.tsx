@@ -16,6 +16,7 @@ import {
   loadSettings,
   pushRecentUrl,
   putImage,
+  pruneChapterCache,
   putManga,
   saveSettings,
 } from "@/services/storage";
@@ -261,6 +262,12 @@ export default function App() {
         const nav = { prevUrl: chapter.prevUrl, nextUrl: chapter.nextUrl };
         const seriesKey = chapter.seriesKey;
         const cached = await getManga(url);
+        if (runId !== runIdRef.current || signal?.aborted) return;
+
+        // Purge cached preview/extra pages left by older extractors so they
+        // cannot survive a reload.
+        const keepPageIds = new Set(images.map((_, index) => `${url}#${index}`));
+        await pruneChapterCache(url, keepPageIds);
         if (runId !== runIdRef.current || signal?.aborted) return;
 
         pushRecentUrl(url);

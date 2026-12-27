@@ -173,6 +173,38 @@ export async function getImage(id: string): Promise<Blob | undefined> {
   return rec?.blob;
 }
 
+/**
+ * Drops cached pages and image blobs for a chapter that are no longer part of
+ * its fresh page manifest (for example preview/cover images an older extractor
+ * picked up). Keeps blobs that still match a current page id so translations
+ * and re-reads stay cached.
+ */
+export async function pruneChapterCache(url: string, keepPageIds: Set<string>): Promise<void> {
+  const db = await getDb();
+  const prefix = `${url}#`;
+  const keys = await db.getAllKeys("images");
+  const staleImageIds = keys.filter(
+    (key): key is string => typeof key === "string" && key.startsWith(prefix) && !keepPageIds.has(key),
+  );
+  const existing = await db.get("manga", url);
+  const stalePageIds = new Set(
+    existing?.pages.filter((p) => p.id.startsWith(prefix) && !keepPageIds.has(p.id)).map((p) => p.id) ?? [],
+  );
+  for (const id of staleImageIds) stalePageIds.add(id);
+  if (stalePageIds.size === 0) return;
+
+  const imageTx = db.transaction("images", "readwrite");
+  await Promise.all(Array.from(stalePageIds).map((id) => imageTx.store.delete(id)));
+  await imageTx.done;
+
+  if (existing) {
+    await db.put("manga", {
+      ...existing,
+      pages: existing.pages.filter((p) => !stalePageIds.has(p.id)),
+    });
+  }
+}
+
 export async function putImage(id: string, blob: Blob): Promise<void> {
   await (await getDb()).put("images", { id, blob });
 }

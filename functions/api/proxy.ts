@@ -202,13 +202,17 @@ export const onRequestGet: PagesFunction<RuntimeEnv> = async ({ request, env }) 
     // Some APIs (e.g. comix.li) mark encrypted payloads with x-enc; the reader
     // needs that header to pick the matching decryption routine.
     const enc = upstream.headers.get("x-enc");
+    // Chapter HTML and API JSON change when a site updates its layout or a
+    // chapter's page list; never let the browser reuse a stale copy across a
+    // reload. Binary assets (images) are immutable enough to cache.
+    const isStaleable = /text\/html|application\/xhtml|application\/json|\+json/i.test(contentType);
     return new Response(safeBody, {
       status: upstream.status,
       headers: {
         ...CORS,
         "content-type": contentType,
         ...(enc ? { "x-enc": enc } : {}),
-        "cache-control": "public, max-age=86400",
+        "cache-control": isStaleable ? "no-store" : "public, max-age=86400",
       },
     });
   };

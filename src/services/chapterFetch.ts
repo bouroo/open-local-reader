@@ -50,7 +50,7 @@ export async function fetchHtml(url: string, signal?: AbortSignal): Promise<stri
   const scope = createTimeoutScope(25_000, signal);
   let res: Response;
   try {
-    res = await fetch(proxyFetchUrl(url, url), { signal: scope.signal });
+    res = await fetch(proxyFetchUrl(url, url), { signal: scope.signal, cache: "no-store" });
   } catch (err) {
     if (scope.didTimeout()) {
       throw { status: 504, message: `Timed out fetching ${url}` } satisfies LlmError;

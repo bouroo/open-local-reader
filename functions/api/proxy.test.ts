@@ -75,3 +75,35 @@ describe("proxy SSRF guard", () => {
     }
   });
 });
+
+describe("proxy cache headers", () => {
+  test("never caches chapter HTML across reloads", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response("<html><body>chapter</body></html>", {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      })) as unknown as typeof fetch;
+    try {
+      const request = new Request("https://example.test/api/proxy?url=https://example.com/chapter-1");
+      const res = await onRequestGet({ request } as unknown as Parameters<typeof onRequestGet>[0]);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("still caches immutable image bytes", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(new Uint8Array(16), {
+        headers: { "content-type": "image/webp" },
+      })) as unknown as typeof fetch;
+    try {
+      const request = new Request("https://example.test/api/proxy?url=https://example.com/00.webp");
+      const res = await onRequestGet({ request } as unknown as Parameters<typeof onRequestGet>[0]);
+      expect(res.headers.get("cache-control")).toBe("public, max-age=86400");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
