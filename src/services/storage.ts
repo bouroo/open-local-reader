@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   overlayStyle: "clean",
   overlayFontScale: 1,
   lowMemoryMode: false,
+  autoTranslate: true,
 };
 
 export function loadSettings(): Settings {
@@ -62,6 +63,9 @@ export function loadSettings(): Settings {
     }
     if (typeof merged.lowMemoryMode !== "boolean") {
       merged.lowMemoryMode = DEFAULT_SETTINGS.lowMemoryMode;
+    }
+    if (typeof merged.autoTranslate !== "boolean") {
+      merged.autoTranslate = DEFAULT_SETTINGS.autoTranslate;
     }
     if (!Array.isArray(merged.profiles)) {
       merged.profiles = [];

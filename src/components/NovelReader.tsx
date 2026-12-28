@@ -53,18 +53,45 @@ export default function NovelReader({ chapter, onChange, onNavigate, onOpenGloss
             <button type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={onOpenGlossary}>
               Glossary
             </button>
+            <button
+              type="button"
+              aria-pressed={settings.autoTranslate}
+              title="Auto-translate on load: click to switch between automatic and manual translation"
+              className="whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs transition"
+              style={
+                settings.autoTranslate
+                  ? { background: "var(--accent)", borderColor: "var(--accent)", color: "#fff" }
+                  : { borderColor: "var(--surface-border)", color: "var(--text-secondary)" }
+              }
+              onClick={() => update({ autoTranslate: !settings.autoTranslate })}
+            >
+              Auto
+            </button>
             {translating ? (
               <button type="button" className="themed-btn px-2.5 py-1 text-xs" onClick={cancel}>
                 Stop
               </button>
             ) : (
-              <button
-                type="button"
-                className="themed-btn px-2.5 py-1 text-xs"
-                onClick={retranslate}
-              >
-                Re-translate
-              </button>
+              <>
+                {translatedCount < total && (
+                  <button
+                    type="button"
+                    className="themed-btn-primary whitespace-nowrap px-2.5 py-1 text-xs"
+                    onClick={retry}
+                  >
+                    {translatedCount === 0 ? "Translate" : "Translate remaining"}
+                  </button>
+                )}
+                {translatedCount > 0 && (
+                  <button
+                    type="button"
+                    className="themed-btn whitespace-nowrap px-2.5 py-1 text-xs"
+                    onClick={retranslate}
+                  >
+                    Re-translate
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"

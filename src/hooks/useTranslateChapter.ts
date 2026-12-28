@@ -73,6 +73,7 @@ export function useTranslateChapter(
   const [attempt, setAttempt] = useState(0);
   const [forceToken, setForceToken] = useState(0);
   const forceRef = useRef(false);
+  const manualRef = useRef(false);
   const chapterRef = useRef<Chapter | null>(chapter);
   const onChangeRef = useRef(onChange);
   const abortRef = useRef<AbortController | null>(null);
@@ -89,7 +90,10 @@ export function useTranslateChapter(
     const initial = chapterRef.current;
     if (!initial) return;
     const force = forceRef.current;
+    const manual = manualRef.current;
     forceRef.current = false;
+    manualRef.current = false;
+    if (!settings.autoTranslate && !force && !manual) return;
     const startChapter: Chapter = force
       ? { ...initial, paragraphs: initial.paragraphs.map((p) => ({ ...p, translation: undefined })) }
       : initial;
@@ -170,24 +174,36 @@ export function useTranslateChapter(
     settings.sourceLanguage,
     settings.targetLanguage,
     settings.concurrency,
+    settings.autoTranslate,
   ]);
 
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const retry = useCallback(() => {
+    if (!profile) {
+      setError("Add an API profile in Settings to translate this chapter.");
+      return;
+    }
+    manualRef.current = true;
+    setAttempt((n) => n + 1);
+  }, [profile]);
   const cancel = useCallback(() => {
     abortRef.current?.abort();
     setTranslating(false);
   }, []);
   const retranslate = useCallback(() => {
+    if (!profile) {
+      setError("Add an API profile in Settings to translate this chapter.");
+      return;
+    }
     forceRef.current = true;
     setForceToken((n) => n + 1);
-  }, []);
+  }, [profile]);
   const total = chapter?.paragraphs.length ?? 0;
   const translatedCount = chapter
     ? chapter.paragraphs.filter((p) => p.translation !== undefined).length
     : 0;
   const derivedError =
     error ??
-    (!profile && total > translatedCount
+    (settings.autoTranslate && !profile && total > translatedCount
       ? "Add an API profile in Settings to translate this chapter."
       : null);
 

@@ -556,6 +556,24 @@ export default function SettingsModal({ onClose }: Props) {
                 ))}
               </select>
             </label>
+            <label
+              className="col-span-full flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs"
+              style={{ borderColor: "var(--surface-border)", background: "var(--surface-bg)" }}
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={draft.autoTranslate}
+                onChange={(e) => setDraft({ ...draft, autoTranslate: e.target.checked })}
+              />
+              <span>
+                <span className="font-medium">Auto-translate on load</span>
+                <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  Start translating chapters and manga pages automatically after they load. Turn off to wait until
+                  you click Translate.
+                </span>
+              </span>
+            </label>
           </section>
 
           <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">

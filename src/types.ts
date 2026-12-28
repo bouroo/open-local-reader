@@ -44,6 +44,7 @@ export interface Settings {
   overlayStyle: OverlayStyle;
   overlayFontScale: number;
   lowMemoryMode: boolean;
+  autoTranslate: boolean;
 }
 
 export interface GlossaryEntry {

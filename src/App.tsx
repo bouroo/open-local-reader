@@ -499,7 +499,7 @@ export default function App() {
           pages: ordered,
           fetchedAt: Date.now(),
         });
-        if (pendingIds.length > 0) {
+        if (pendingIds.length > 0 && settingsRef.current.autoTranslate) {
           await translatePagesQueue(
             pendingIds,
             { url, title, seriesKey, prevUrl: initial.prevUrl, nextUrl: initial.nextUrl },
@@ -622,11 +622,13 @@ export default function App() {
         mangaRef.current = nextChapter;
         setManga(nextChapter);
         setMangaProgress({ downloaded: loaded.length, translated: 0, failed: 0, total: loaded.length });
-        await translatePagesQueue(
-          loaded.map((p) => p.id),
-          { url, title, seriesKey },
-          runId,
-        );
+        if (settingsRef.current.autoTranslate) {
+          await translatePagesQueue(
+            loaded.map((p) => p.id),
+            { url, title, seriesKey },
+            runId,
+          );
+        }
       } catch (err) {
         if (runId === runIdRef.current) setError(errorMessage(err));
       } finally {
@@ -1173,6 +1175,21 @@ export default function App() {
                       Low mem
                     </button>
 
+                    <button
+                      type="button"
+                      aria-pressed={settings.autoTranslate}
+                      title="Auto-translate on load: click to switch between automatic and manual translation"
+                      className="shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs transition"
+                      style={
+                        settings.autoTranslate
+                          ? { background: "var(--accent)", borderColor: "var(--accent)", color: "#fff" }
+                          : { borderColor: "var(--surface-border)", color: "var(--text-secondary)" }
+                      }
+                      onClick={() => update({ autoTranslate: !settings.autoTranslate })}
+                    >
+                      Auto
+                    </button>
+
                     <div className="flex shrink-0 items-center gap-2 sm:ml-auto">
                       {translatingManga ? (
                         <button type="button" className="themed-btn whitespace-nowrap px-2.5 py-1 text-xs" onClick={stopMangaWork}>
@@ -1186,16 +1203,20 @@ export default function App() {
                               className="themed-btn-primary whitespace-nowrap px-2.5 py-1 text-xs"
                               onClick={handleRetryFailedPages}
                             >
-                              Translate remaining
+                              {manga.pages.every((p) => p.status !== "done")
+                                ? "Translate"
+                                : "Translate remaining"}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="themed-btn whitespace-nowrap px-2.5 py-1 text-xs"
-                            onClick={handleRetranslateChapter}
-                          >
-                            ↻ Re-translate
-                          </button>
+                          {manga.pages.some((p) => p.status === "done") && (
+                            <button
+                              type="button"
+                              className="themed-btn whitespace-nowrap px-2.5 py-1 text-xs"
+                              onClick={handleRetranslateChapter}
+                            >
+                              ↻ Re-translate
+                            </button>
+                          )}
                         </>
                       )}
                     </div>

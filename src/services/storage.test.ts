@@ -69,7 +69,7 @@ describe("storage localStorage round-trips", () => {
     expect(recent[0]).toBe("https://example.com/10");
   });
 
-  test("validates single layout, readingDirection, overlayFontScale, and lowMemoryMode", () => {
+  test("validates single layout, readingDirection, overlayFontScale, lowMemoryMode, and autoTranslate", () => {
     localStorage.setItem(
       "olt.settings",
       JSON.stringify({
@@ -77,6 +77,7 @@ describe("storage localStorage round-trips", () => {
         readingDirection: "rtl",
         overlayFontScale: 9,
         lowMemoryMode: true,
+        autoTranslate: false,
       }),
     );
     const loaded = loadSettings();
@@ -84,6 +85,10 @@ describe("storage localStorage round-trips", () => {
     expect(loaded.readingDirection).toBe("rtl");
     expect(loaded.overlayFontScale).toBe(1.5);
     expect(loaded.lowMemoryMode).toBe(true);
+    expect(loaded.autoTranslate).toBe(false);
+
+    localStorage.setItem("olt.settings", JSON.stringify({ autoTranslate: "yes" }));
+    expect(loadSettings().autoTranslate).toBe(true);
   });
 
   test("write helpers do not throw when localStorage.setItem fails", () => {
